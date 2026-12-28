@@ -689,14 +689,14 @@ class _TerminalPageState extends State<TerminalPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    if (bottomInset <= 0) {
+    if (!_showTerminalExtraKeys || bottomInset <= 0) {
       _extraKeysBarVisible = false;
     } else if (_lastImeBottomInset <= 0 ||
         bottomInset > _lastImeBottomInset + 0.5) {
-      _extraKeysBarVisible = _showTerminalExtraKeys;
-    } else if (bottomInset < _lastImeBottomInset - 0.5) {
-      // Hide as soon as the IME starts collapsing instead of following the
-      // keyboard's slide-down animation and lingering for ~0.5s.
+      _extraKeysBarVisible = true;
+    } else if (bottomInset < _lastImeBottomInset * 0.9) {
+      // Hide when the IME is clearly collapsing, but ignore small height
+      // changes (suggestion bar, keyboard layout settling) while it is open.
       _extraKeysBarVisible = false;
     }
     _lastImeBottomInset = bottomInset;
