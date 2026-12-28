@@ -6,7 +6,6 @@ import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 
 import '../../desktop/pages/terminal_connection_manager.dart';
-import '../../models/platform_model.dart';
 import '../terminal_session_manager.dart';
 import '../terminal_session_panel.dart';
 import 'terminal_page.dart';
@@ -202,6 +201,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
                 embedded: true,
                 manageWakelock: false,
                 manageVolumeKeys: false,
+                autoReady: session.terminalId != 0,
                 onSessionClosed: () => _handleShellClosed(session.terminalId),
                 onBackPressed: _handleBackPressed,
                 onOpenSessions: _openSessionPanel,

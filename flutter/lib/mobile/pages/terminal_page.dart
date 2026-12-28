@@ -92,6 +92,7 @@ class TerminalPage extends StatefulWidget {
     this.embedded = false,
     this.manageWakelock = true,
     this.manageVolumeKeys = true,
+    this.autoReady = false,
     this.onSessionClosed,
     this.onBackPressed,
     this.onOpenSessions,
@@ -108,6 +109,7 @@ class TerminalPage extends StatefulWidget {
   final bool embedded;
   final bool manageWakelock;
   final bool manageVolumeKeys;
+  final bool autoReady;
   final VoidCallback? onSessionClosed;
   final Future<void> Function()? onBackPressed;
   final VoidCallback? onOpenSessions;
@@ -165,6 +167,7 @@ class _TerminalPageState extends State<TerminalPage>
   // For iOS edge swipe gesture
   double _swipeStartX = 0;
   double _swipeCurrentX = 0;
+  DateTime? _upperEdgePointerDownAt;
   ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason>?
       _terminalClipboardNoticeController;
   final _terminalClipboardNotice = TerminalClipboardNoticeCoordinator<int>();
@@ -288,11 +291,20 @@ class _TerminalPageState extends State<TerminalPage>
     _terminalModel.clearShiftLock = () {
       if (_shiftLocked) setState(() => _shiftLocked = false);
     };
-    // Initialize terminal connection
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
-    });
+    // Initialize terminal connection. Secondary sessions reuse an already
+    // connected FFI, so peer_info/onReady will not fire again for them; open
+    // them explicitly instead of showing a loading dialog that never closes.
+    if (widget.autoReady) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _terminalModel.onReady();
+      });
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _ffi.dialogManager
+            .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      });
+    }
     _ffi.ffiModel.updateEventListener(_ffi.sessionId, widget.id);
   }
 
@@ -777,6 +789,7 @@ class _TerminalPageState extends State<TerminalPage>
       if (!widget.isActive) return buildBody();
       return WillPopScope(
         onWillPop: () async {
+          if (_consumeUpperEdgeSwipeForSessions()) return false;
           if (_terminalModel.terminalController.selection != null) {
             _terminalModel.terminalController.clearSelection();
             return false;
@@ -886,20 +899,19 @@ class _TerminalPageState extends State<TerminalPage>
                 viewKey: _terminalViewKey,
               ),
             ),
-          if (widget.isActive && widget.onOpenSessions != null)
-            Positioned(
-              top: 0,
-              left: 0,
-              child: SafeArea(
-                minimum: const EdgeInsets.only(top: 8, left: 8),
-                child: _buildSessionsButton(),
-              ),
-            ),
           // iOS-style circular close button in top-right corner
           if (isIOS) _buildCloseButton(),
         ],
       ),
     );
+
+    final content = widget.embedded && widget.onOpenSessions != null
+        ? Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: _recordUpperEdgePointerDown,
+            child: scaffold,
+          )
+        : scaffold;
 
     // Add iOS edge swipe gesture to exit (similar to Android back button)
     if (isIOS) {
@@ -949,42 +961,36 @@ class _TerminalPageState extends State<TerminalPage>
                 },
               ),
             },
-            child: scaffold,
+            child: content,
           );
         },
       );
     }
 
-    return scaffold;
+    return content;
   }
 
-  Widget _buildSessionsButton() {
-    return Semantics(
-      button: true,
-      label: translate('Terminal sessions'),
-      child: Material(
-        color: Colors.black.withOpacity(0.45),
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: const ValueKey('terminal-sessions-button'),
-          customBorder: const CircleBorder(),
-          onTap: widget.onOpenSessions,
-          child: Tooltip(
-            message: translate('Terminal sessions'),
-            child: const SizedBox(
-              width: 36,
-              height: 36,
-              child: Icon(
-                Icons.layers_outlined,
-                color: Colors.white,
-                size: 20,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+  void _recordUpperEdgePointerDown(PointerDownEvent event) {
+    if (!widget.embedded || widget.onOpenSessions == null) return;
+    final size = MediaQuery.sizeOf(context);
+    final position = event.position;
+    const edgeWidth = 48.0;
+    final inUpperHalf = position.dy <= size.height * 0.5;
+    final onScreenSide =
+        position.dx <= edgeWidth || position.dx >= size.width - edgeWidth;
+    _upperEdgePointerDownAt =
+        inUpperHalf && onScreenSide ? DateTime.now() : null;
+  }
+
+  bool _consumeUpperEdgeSwipeForSessions() {
+    final downAt = _upperEdgePointerDownAt;
+    _upperEdgePointerDownAt = null;
+    if (downAt == null || widget.onOpenSessions == null) return false;
+    if (DateTime.now().difference(downAt) > const Duration(seconds: 2)) {
+      return false;
+    }
+    widget.onOpenSessions!.call();
+    return true;
   }
 
   Widget _buildCloseButton() {
