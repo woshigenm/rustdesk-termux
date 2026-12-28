@@ -68,6 +68,12 @@ class TerminalModel with ChangeNotifier {
   /// Callback to clear Alt lock after a key is pressed (one-shot mode).
   void Function()? clearAltLock;
 
+  /// Callback to check whether Shift modifier lock is currently active.
+  bool Function()? isShiftLocked;
+
+  /// Callback to clear Shift lock after a key is pressed (one-shot mode).
+  void Function()? clearShiftLock;
+
   final _inputBuffer = <String>[];
 
   // Buffer for output data received before terminal view has valid dimensions.
@@ -83,6 +89,9 @@ class TerminalModel with ChangeNotifier {
   bool _suppressNextTerminalDataOutput = false;
 
   void Function(int w, int h, int pw, int ph)? onResizeExternal;
+
+  /// Called when the remote terminal rings the bell (BEL / \x07).
+  VoidCallback? onBell;
 
   /// Called when the terminal session ends (shell exits).
   /// The listener (typically TerminalPage) can use this to auto-close the tab/page.
@@ -110,7 +119,8 @@ class TerminalModel with ChangeNotifier {
     // remain unchanged. Paste input follows a separate preprocessing path.
     final ctrlLocked = isCtrlLocked?.call() ?? false;
     final altLocked = isAltLocked?.call() ?? false;
-    final modifiersActive = ctrlLocked || altLocked;
+    final shiftLocked = isShiftLocked?.call() ?? false;
+    final modifiersActive = ctrlLocked || altLocked || shiftLocked;
     // Use the same predicate for transformation and consumption. Control keys
     // and escape sequences must not silently consume a pending one-shot lock.
     final shouldConsumeModifiers =
@@ -125,10 +135,12 @@ class TerminalModel with ChangeNotifier {
       bracketedPasteMode: terminal.bracketedPasteMode,
       ctrlLocked: ctrlLocked,
       altLocked: altLocked,
+      shiftLocked: shiftLocked,
     );
     if (shouldConsumeModifiers) {
       if (ctrlLocked) clearCtrlLock?.call();
       if (altLocked) clearAltLock?.call();
+      if (shiftLocked) clearShiftLock?.call();
     }
     return _sendInputPayload(data);
   }
@@ -173,6 +185,7 @@ class TerminalModel with ChangeNotifier {
           onClipboardWriteSucceeded?.call(text),
     );
     terminal.mouseHandler = const WheelButtonFixMouseHandler();
+    terminal.onBell = () => onBell?.call();
     terminalController = TerminalController();
 
     // Setup terminal callbacks
@@ -272,6 +285,11 @@ class TerminalModel with ChangeNotifier {
 
   Future<void> sendVirtualKey(String data) async {
     return _handleInput(data);
+  }
+
+  /// Sends an already prepared payload without applying one-shot modifiers.
+  Future<void> sendRawInput(String data) async {
+    return _sendInputPayload(data);
   }
 
   Future<void> pasteText(String data) async {
@@ -628,10 +646,14 @@ class TerminalModel with ChangeNotifier {
     _disposed = true;
     terminal.onOutput = null;
     terminal.onResize = null;
+    terminal.onBell = null;
+    onBell = null;
     isCtrlLocked = null;
     clearCtrlLock = null;
     isAltLocked = null;
     clearAltLock = null;
+    isShiftLocked = null;
+    clearShiftLock = null;
     onResizeExternal = null;
     onClosed = null;
     onClipboardWriteBlocked = null;

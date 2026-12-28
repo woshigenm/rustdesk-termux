@@ -208,6 +208,10 @@ const String kOptionAllowMonitorSwitchMainToolbar = "allow-monitor-switch-main-t
 const String kOptionAllowMonitorSwitchMinToolbar = "allow-monitor-switch-min-toolbar";
 const String kOptionEnableShowTerminalExtraKeys = "enable-show-terminal-extra-keys";
 const String kOptionShowTerminalCtrlKeys = "show-terminal-extra-ctrl-keys";
+const String kOptionEnableTerminalVolumeKeys = "enable-terminal-volume-keys";
+const String kOptionEnableTerminalBell = "enable-terminal-bell";
+const String kOptionTerminalFontSize = "terminal-font-size";
+const String kOptionTerminalExtraKeys = "terminal-extra-keys";
 
 // network options
 const String kOptionAllowWebSocket = "allow-websocket";

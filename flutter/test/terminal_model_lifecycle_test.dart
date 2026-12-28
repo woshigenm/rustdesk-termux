@@ -28,6 +28,17 @@ void main() {
     expect(captured.single, '\x1b[<64;11;6M');
   });
 
+  test('forwards terminal bell callbacks', () {
+    final model = TerminalModel(_FakeFFI());
+    addTearDown(model.dispose);
+
+    var bells = 0;
+    model.onBell = () => bells++;
+    model.terminal.write('\x07');
+
+    expect(bells, 1);
+  });
+
   test('keeps pasted text from ending a bracketed paste early', () {
     final model = TerminalModel(_FakeFFI());
     addTearDown(model.dispose);

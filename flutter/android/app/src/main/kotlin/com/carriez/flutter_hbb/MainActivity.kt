@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.media.MediaCodecInfo
@@ -48,6 +49,8 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         var flutterMethodChannel: MethodChannel? = null
+        @Volatile
+        private var interceptTerminalVolumeKeys = false
         private var _rdClipboardManager: RdClipboardManager? = null
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
@@ -112,6 +115,27 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (interceptTerminalVolumeKeys) {
+            val volumeKey = when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN -> "volume_down"
+                KeyEvent.KEYCODE_VOLUME_UP -> "volume_up"
+                else -> null
+            }
+            val fromAlphabeticKeyboard = event.device?.keyboardType ==
+                InputDevice.KEYBOARD_TYPE_ALPHABETIC
+            if (volumeKey != null && !fromAlphabeticKeyboard) {
+                val action = when (event.action) {
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount > 0) "repeat" else "down"
+                    KeyEvent.ACTION_UP -> "up"
+                    else -> return true
+                }
+                flutterMethodChannel?.invokeMethod(
+                    "terminal_volume_key",
+                    mapOf("key" to volumeKey, "action" to action)
+                )
+                return true
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN &&
             KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
             // Android can drop modifier-first input when the native view has no focus.
@@ -387,6 +411,10 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
 
+                }
+                "set_terminal_volume_keys" -> {
+                    interceptTerminalVolumeKeys = call.arguments as? Boolean ?: false
+                    result.success(true)
                 }
                 "get_scroll_factor" -> {
                     // What Flutter's AndroidTouchProcessor multiplies AXIS_VSCROLL by, in dp,

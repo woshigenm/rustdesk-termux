@@ -12,7 +12,12 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/terminal_copy_shortcut.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/models/terminal_mouse_handler.dart';
+import 'package:flutter_hbb/mobile/terminal_enhancements.dart';
+import 'package:flutter_hbb/mobile/terminal_extra_keys.dart';
+import 'package:flutter_hbb/mobile/terminal_extra_key_button.dart';
 import 'package:flutter_hbb/mobile/terminal_keyboard_utils.dart';
+import 'package:flutter_hbb/mobile/terminal_pinch_zoom.dart';
+import 'package:flutter_hbb/mobile/terminal_selection_toolbar.dart';
 import 'package:flutter_hbb/web/dummy.dart'
     if (dart.library.html) 'package:flutter_hbb/web/terminal_font.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -111,6 +116,20 @@ class _TerminalPageState extends State<TerminalPage>
   // Ctrl lock state for virtual keyboard: active key presses are mapped to control codes
   bool _ctrlLocked = false;
   bool _altLocked = false;
+  bool _ctrlPinned = false;
+  bool _altPinned = false;
+  bool _shiftLocked = false;
+  bool _shiftPinned = false;
+  final _pinchZoom = TerminalPinchZoomState();
+  // Termux-style volume key modifiers (hold Volume Down = Ctrl, Volume Up = Alt).
+  bool _volumeCtrlDown = false;
+  bool _volumeAltDown = false;
+  bool _terminalVolumeKeysEnabled = false;
+  bool _terminalBellEnabled = true;
+  late double _terminalFontSize;
+  List<List<TerminalExtraKeySpec>>? _customExtraKeyRows;
+  final _wakelockKey = UniqueKey();
+  final _bellThrottle = TerminalBellThrottle();
   // Row3 expand/collapse state for compact keyboard layout
   bool _row3Expanded = false;
   // For iOS edge swipe gesture
@@ -162,7 +181,12 @@ class _TerminalPageState extends State<TerminalPage>
         '[TerminalPage] Terminal model created for terminal ${widget.terminalId}');
 
     _terminalModel.onResizeExternal = (w, h, pw, ph) {
-      _cellHeight = ph * 1.0;
+      final nextCellHeight = ph * 1.0;
+      if (_cellHeight == nextCellHeight) return;
+      _cellHeight = nextCellHeight;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
     };
 
     // Register this terminal model with FFI for event routing
@@ -179,13 +203,47 @@ class _TerminalPageState extends State<TerminalPage>
     // terminal extra keys bar is unnecessary and disabled.
     _showTerminalExtraKeys = !isWebDesktop &&
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
-    _terminalModel.isCtrlLocked = () => _ctrlLocked;
+    _terminalBellEnabled =
+        mainGetLocalBoolOptionSync(kOptionEnableTerminalBell);
+    final extraKeysOption =
+        bind.mainGetLocalOption(key: kOptionTerminalExtraKeys);
+    if (extraKeysOption.isNotEmpty) {
+      try {
+        _customExtraKeyRows = TerminalExtraKeysConfig.parse(extraKeysOption);
+      } catch (error) {
+        debugPrint('[TerminalPage] Invalid terminal extra keys: $error');
+      }
+    }
+    _terminalVolumeKeysEnabled = isAndroid &&
+        mainGetLocalBoolOptionSync(kOptionEnableTerminalVolumeKeys);
+    _terminalFontSize = parseTerminalFontSize(
+          bind.mainGetLocalOption(key: kOptionTerminalFontSize),
+        ) ??
+        (isWeb ? 14.0 : defaultTerminalFontSize);
+    _terminalModel.onBell = _handleTerminalBell;
+    WakelockManager.enable(_wakelockKey);
+    if (isAndroid) {
+      unawaited(gFFI.invokeMethod(
+        'set_terminal_volume_keys',
+        _terminalVolumeKeysEnabled,
+      ));
+    }
+    if (_terminalVolumeKeysEnabled) {
+      TerminalVolumeKeyEvents.setHandler(_handleTerminalVolumeKeyEvent);
+    }
+    _terminalModel.isCtrlLocked =
+        () => _ctrlLocked || _ctrlPinned || _volumeCtrlDown;
     _terminalModel.clearCtrlLock = () {
       if (_ctrlLocked) setState(() => _ctrlLocked = false);
     };
-    _terminalModel.isAltLocked = () => _altLocked;
+    _terminalModel.isAltLocked =
+        () => _altLocked || _altPinned || _volumeAltDown;
     _terminalModel.clearAltLock = () {
       if (_altLocked) setState(() => _altLocked = false);
+    };
+    _terminalModel.isShiftLocked = () => _shiftLocked || _shiftPinned;
+    _terminalModel.clearShiftLock = () {
+      if (_shiftLocked) setState(() => _shiftLocked = false);
     };
     // Load Row3 expand/collapse state from persistent storage. The raw option
     // read keeps Row3 collapsed when no value has been saved yet.
@@ -333,8 +391,82 @@ class _TerminalPageState extends State<TerminalPage>
     controller.close();
   }
 
+  void _handleTerminalVolumeKeyEvent(TerminalVolumeKeyEvent event) {
+    if (!mounted) return;
+    switch (event.modifier) {
+      case TerminalVolumeModifier.ctrl:
+        if (_volumeCtrlDown == event.pressed) return;
+        setState(() => _volumeCtrlDown = event.pressed);
+        break;
+      case TerminalVolumeModifier.alt:
+        if (_volumeAltDown == event.pressed) return;
+        setState(() => _volumeAltDown = event.pressed);
+        break;
+    }
+  }
+
+  void _handleTerminalBell() {
+    if (!mounted || !_terminalBellEnabled) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    if (!_bellThrottle.shouldRing()) return;
+    unawaited(playTerminalBell(
+      enabled: true,
+      vibrate: HapticFeedback.vibrate,
+    ));
+  }
+
+  Future<void> _copySelectionText(String text) async {
+    if (text.isEmpty) return;
+    HapticFeedback.selectionClick();
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _terminalModel.terminalController.clearSelection();
+  }
+
+  Future<void> _copyCurrentSelection() async {
+    final selection = _terminalModel.terminalController.selection;
+    final String text;
+    if (selection != null) {
+      text = _terminalModel.terminal.buffer.getText(selection);
+    } else {
+      final buffer = _terminalModel.terminal.buffer;
+      final line = buffer.absoluteCursorY;
+      text = buffer
+          .getText(BufferRangeLine(
+            CellOffset(0, line),
+            CellOffset(buffer.viewWidth, line),
+          ))
+          .trimRight();
+    }
+    await _copySelectionText(text);
+  }
+
+  void _handleTerminalPinchScale(double scaleDelta) {
+    final delta = _pinchZoom.update(scaleDelta);
+    if (delta != null && mounted) _changeTerminalFontSize(delta);
+  }
+
+  void _changeTerminalFontSize(double delta) {
+    final next = clampTerminalFontSize(_terminalFontSize + delta);
+    if (next == _terminalFontSize) return;
+    HapticFeedback.selectionClick();
+    setState(() => _terminalFontSize = next);
+    unawaited(bind.mainSetLocalOption(
+      key: kOptionTerminalFontSize,
+      value: next.toString(),
+    ));
+  }
+
   @override
   void dispose() {
+    if (_terminalVolumeKeysEnabled) {
+      TerminalVolumeKeyEvents.setHandler(null);
+      unawaited(gFFI.invokeMethod('set_terminal_volume_keys', false));
+    }
+    WakelockManager.disable(_wakelockKey);
+    _bellThrottle.reset();
+    _pinchZoom.reset();
     // Unregister terminal model from FFI
     _ffi.unregisterTerminalModel(widget.terminalId);
     _terminalModel.dispose();
@@ -344,6 +476,26 @@ class _TerminalPageState extends State<TerminalPage>
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
     TerminalConnectionManager.releaseConnection(widget.id);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_terminalVolumeKeysEnabled) {
+        unawaited(gFFI.invokeMethod('set_terminal_volume_keys', true));
+      }
+      return;
+    }
+    if (_terminalVolumeKeysEnabled) {
+      unawaited(gFFI.invokeMethod('set_terminal_volume_keys', false));
+    }
+    if (!_volumeCtrlDown && !_volumeAltDown) return;
+    if (mounted) {
+      setState(() {
+        _volumeCtrlDown = false;
+        _volumeAltDown = false;
+      });
+    }
   }
 
   @override
@@ -392,6 +544,26 @@ class _TerminalPageState extends State<TerminalPage>
 
   KeyEventResult _handleTerminalKeyEvent(FocusNode _, KeyEvent event) {
     final hardwareKeyboard = HardwareKeyboard.instance;
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      final action = terminalHardwareShortcut(
+        event.logicalKey,
+        ctrl: hardwareKeyboard.isControlPressed,
+        alt: hardwareKeyboard.isAltPressed,
+        meta: hardwareKeyboard.isMetaPressed,
+      );
+      if (action == TerminalHardwareAction.zoomIn) {
+        _changeTerminalFontSize(terminalFontSizeStep);
+        return KeyEventResult.handled;
+      }
+      if (action == TerminalHardwareAction.zoomOut) {
+        _changeTerminalFontSize(-terminalFontSizeStep);
+        return KeyEventResult.handled;
+      }
+      if (action == TerminalHardwareAction.paste) {
+        unawaited(_pasteClipboardText());
+        return KeyEventResult.handled;
+      }
+    }
     final shouldPaste = shouldHandleTerminalPasteShortcut(
       platform: defaultTargetPlatform,
       logicalKey: event.logicalKey,
@@ -416,6 +588,10 @@ class _TerminalPageState extends State<TerminalPage>
     super.build(context);
     return WillPopScope(
       onWillPop: () async {
+        if (_terminalModel.terminalController.selection != null) {
+          _terminalModel.terminalController.clearSelection();
+          return false;
+        }
         clientClose(sessionId, _ffi);
         return false; // Prevent default back behavior
       },
@@ -435,7 +611,7 @@ class _TerminalPageState extends State<TerminalPage>
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final heightPx = constraints.maxHeight;
-                  return _buildTerminalViewForPlatform(
+                  final terminalView = _buildTerminalViewForPlatform(
                     reportMouseInput: isWebDesktop || isAndroid,
                     reportTouchInput: isIOS,
                     terminal: _terminalModel.terminal,
@@ -466,11 +642,31 @@ class _TerminalPageState extends State<TerminalPage>
                       }
                     },
                   );
+                  if (!isMobile) return terminalView;
+                  return TerminalPinchZoom(
+                    onScale: _handleTerminalPinchScale,
+                    child: terminalView,
+                  );
                 },
               ),
             ),
           ),
           if (_showTerminalExtraKeys) _buildFloatingKeyboard(),
+          if (isAndroid)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: TerminalSelectionToolbar(
+                terminal: _terminalModel.terminal,
+                controller: _terminalModel.terminalController,
+                onCopy: (text) => unawaited(_copySelectionText(text)),
+                onPaste: () => unawaited(_pasteClipboardText()),
+                copyTooltip: translate('Copy to clipboard'),
+                pasteTooltip: translate('Paste'),
+                closeTooltip: translate('Close'),
+              ),
+            ),
           // iOS-style circular close button in top-right corner
           if (isIOS) _buildCloseButton(),
         ],
@@ -588,38 +784,172 @@ class _TerminalPageState extends State<TerminalPage>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            // Row 1 follows the latest reviewed PR layout.
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: _buildKeyboardKeyButtons(terminalKeyboardRow1Keys),
-            ),
-            // Row 2 ends with the full-width Row3 collapse/expand toggle.
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                ..._buildKeyboardKeyButtons(terminalKeyboardRow2Keys),
-                const SizedBox(width: terminalKeyboardKeySpacing),
-                _buildCollapseButton(),
-              ],
-            ),
-            // Row 3 restores paging keys and trailing alignment placeholders.
-            if (_row3Expanded)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  ..._buildKeyboardKeyButtons(terminalKeyboardRow3Keys),
-                  for (var i = 0;
-                      i < terminalKeyboardRow3TrailingPlaceholderCount;
-                      i++) ...[
-                    const SizedBox(width: terminalKeyboardKeySpacing),
-                    const SizedBox(width: terminalKeyboardKeyWidth),
-                  ],
+          children: _customExtraKeyRows != null
+              ? _buildCustomExtraKeyRows()
+              : [
+                  // Row 1 follows the latest reviewed PR layout.
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children:
+                        _buildKeyboardKeyButtons(terminalKeyboardRow1Keys),
+                  ),
+                  // Row 2 ends with the full-width Row3 collapse/expand toggle.
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ..._buildKeyboardKeyButtons(terminalKeyboardRow2Keys),
+                      const SizedBox(width: terminalKeyboardKeySpacing),
+                      _buildCollapseButton(),
+                    ],
+                  ),
+                  // Tool row: Termux-style zoom, copy and paste shortcuts.
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children:
+                        _buildKeyboardKeyButtons(terminalKeyboardRow4Keys),
+                  ),
+                  // Row 3 restores paging keys and trailing alignment placeholders.
+                  if (_row3Expanded)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        ..._buildKeyboardKeyButtons(terminalKeyboardRow3Keys),
+                        for (var i = 0;
+                            i < terminalKeyboardRow3TrailingPlaceholderCount;
+                            i++) ...[
+                          const SizedBox(width: terminalKeyboardKeySpacing),
+                          const SizedBox(width: terminalKeyboardKeyWidth),
+                        ],
+                      ],
+                    ),
                 ],
-              ),
-          ],
         ),
       ),
+    );
+  }
+
+  List<Widget> _buildCustomExtraKeyRows() {
+    return [
+      for (final row in _customExtraKeyRows!)
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (var i = 0; i < row.length; i++) ...[
+                _buildExtraKeySpecButton(row[i]),
+                if (i < row.length - 1)
+                  const SizedBox(width: terminalKeyboardKeySpacing),
+              ],
+            ],
+          ),
+        ),
+    ];
+  }
+
+  Widget _buildExtraKeySpecButton(TerminalExtraKeySpec spec) {
+    if (spec.isSpecial) {
+      return switch (spec.key) {
+        'Ctrl' => _buildCtrlKeyButton(),
+        'Alt' => _buildAltKeyButton(),
+        'Shift' => _buildShiftKeyButton(),
+        _ => _buildAltKeyButton(),
+      };
+    }
+    final display = _localizedExtraKeyDisplay(spec);
+    final popup = spec.popup;
+    return TerminalExtraKeyButton(
+      label: display,
+      repeat: spec.isRepetitive,
+      popupLabel: popup == null ? null : _localizedExtraKeyDisplay(popup),
+      onPopupPressed: popup == null ? null : () => _executeExtraKeySpec(popup),
+      onPressed: () => _executeExtraKeySpec(spec),
+    );
+  }
+
+  String _localizedExtraKeyDisplay(TerminalExtraKeySpec spec) {
+    if (!spec.hasCustomDisplay) {
+      if (spec.key == 'Copy') return translate('Copy');
+      if (spec.key == 'Paste') return translate('Paste');
+    }
+    return spec.display;
+  }
+
+  void _executeExtraKeySpec(TerminalExtraKeySpec spec) {
+    if (!spec.macro) {
+      _sendKeyToTerminal(spec.key);
+      return;
+    }
+    var ctrl = false;
+    var alt = false;
+    var shift = false;
+    final payload = StringBuffer();
+    for (final token in spec.tokens) {
+      if (token == 'Ctrl') {
+        ctrl = true;
+        continue;
+      }
+      if (token == 'Alt') {
+        alt = true;
+        continue;
+      }
+      if (token == 'Shift') {
+        shift = true;
+        continue;
+      }
+      if (token == 'Fn') continue;
+      if (_isExtraKeyAction(token)) {
+        _sendKeyToTerminal(token);
+        ctrl = false;
+        alt = false;
+        shift = false;
+        continue;
+      }
+      var data = terminalKeyData(token);
+      if (shift) data = shiftTerminalKeyData(data);
+      if (ctrl || alt) {
+        data = applyTerminalInputModifiers(
+          data,
+          ctrlLocked: ctrl,
+          altLocked: alt,
+        );
+      }
+      payload.write(data);
+      ctrl = false;
+      alt = false;
+      shift = false;
+    }
+    if (payload.isNotEmpty) {
+      unawaited(_terminalModel.sendRawInput(payload.toString()));
+    }
+  }
+
+  bool _isExtraKeyAction(String key) =>
+      key == 'A-' ||
+      key == 'A+' ||
+      key == 'Copy' ||
+      key == 'Paste' ||
+      key == 'Keyboard' ||
+      key == 'Scroll';
+
+  Widget _buildShiftKeyButton() {
+    return _buildModifierToggleButton(
+      text: 'Shift',
+      semanticsLabel: 'Shift',
+      isLocked: _shiftLocked || _shiftPinned,
+      onPressed: () => setState(() {
+        if (_shiftPinned) {
+          _shiftPinned = false;
+          _shiftLocked = false;
+        } else {
+          _shiftLocked = !_shiftLocked;
+        }
+      }),
+      onLongPress: () => setState(() {
+        _shiftPinned = !_shiftPinned;
+        _shiftLocked = false;
+      }),
     );
   }
 
@@ -628,8 +958,19 @@ class _TerminalPageState extends State<TerminalPage>
     return _buildModifierToggleButton(
       text: 'Ctrl',
       semanticsLabel: 'Ctrl',
-      isLocked: _ctrlLocked,
-      onPressed: () => setState(() => _ctrlLocked = !_ctrlLocked),
+      isLocked: _ctrlLocked || _ctrlPinned || _volumeCtrlDown,
+      onPressed: () => setState(() {
+        if (_ctrlPinned) {
+          _ctrlPinned = false;
+          _ctrlLocked = false;
+        } else {
+          _ctrlLocked = !_ctrlLocked;
+        }
+      }),
+      onLongPress: () => setState(() {
+        _ctrlPinned = !_ctrlPinned;
+        _ctrlLocked = false;
+      }),
     );
   }
 
@@ -638,8 +979,19 @@ class _TerminalPageState extends State<TerminalPage>
     return _buildModifierToggleButton(
       text: 'Alt',
       semanticsLabel: 'Alt',
-      isLocked: _altLocked,
-      onPressed: () => setState(() => _altLocked = !_altLocked),
+      isLocked: _altLocked || _altPinned || _volumeAltDown,
+      onPressed: () => setState(() {
+        if (_altPinned) {
+          _altPinned = false;
+          _altLocked = false;
+        } else {
+          _altLocked = !_altLocked;
+        }
+      }),
+      onLongPress: () => setState(() {
+        _altPinned = !_altPinned;
+        _altLocked = false;
+      }),
     );
   }
 
@@ -649,14 +1001,18 @@ class _TerminalPageState extends State<TerminalPage>
     final shouldClearModifiers = shouldClearTerminalModifiersWhenRow3Collapses(
       wasExpanded: _row3Expanded,
       willExpand: willExpand,
-      ctrlLocked: _ctrlLocked,
-      altLocked: _altLocked,
+      ctrlLocked: _ctrlLocked || _ctrlPinned,
+      altLocked: _altLocked || _altPinned,
     );
     setState(() {
       _row3Expanded = willExpand;
       if (shouldClearModifiers) {
         _ctrlLocked = false;
         _altLocked = false;
+        _shiftLocked = false;
+        _ctrlPinned = false;
+        _altPinned = false;
+        _shiftPinned = false;
       }
     });
     mainSetLocalBoolOption(kOptionShowTerminalCtrlKeys, willExpand);
@@ -709,6 +1065,7 @@ class _TerminalPageState extends State<TerminalPage>
     required String semanticsLabel,
     required bool isLocked,
     required VoidCallback onPressed,
+    VoidCallback? onLongPress,
   }) {
     return Semantics(
       // Ctrl and Alt are technical key names and intentionally stay unchanged.
@@ -716,6 +1073,7 @@ class _TerminalPageState extends State<TerminalPage>
       toggled: isLocked,
       child: ElevatedButton(
         onPressed: onPressed,
+        onLongPress: onLongPress,
         child: Text(text),
         style: ElevatedButton.styleFrom(
           minimumSize: const Size(terminalKeyboardKeyWidth, 32),
@@ -736,68 +1094,40 @@ class _TerminalPageState extends State<TerminalPage>
     if (label == 'Ctrl') return _buildCtrlKeyButton();
     if (label == 'Alt') return _buildAltKeyButton();
 
-    return ElevatedButton(
-      onPressed: () {
-        _sendKeyToTerminal(label);
-      },
-      child: Text(label),
-      style: ElevatedButton.styleFrom(
-        minimumSize: const Size(terminalKeyboardKeyWidth, 32),
-        padding: EdgeInsets.zero,
-        textStyle: const TextStyle(fontSize: 12),
-        backgroundColor:
-            Theme.of(context).colorScheme.surfaceContainerHighest,
-        foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
-      ),
+    final displayLabel = switch (label) {
+      'Copy' => translate('Copy'),
+      'Paste' => translate('Paste'),
+      _ => label,
+    };
+    return TerminalExtraKeyButton(
+      label: displayLabel,
+      repeat: isTerminalRepetitiveKey(label),
+      onPressed: () => _sendKeyToTerminal(label),
     );
   }
 
   void _sendKeyToTerminal(String key) {
-    String send;
-
-    switch (key) {
-      case 'Esc':
-        send = '\x1B';
-        break;
-      case 'Tab':
-        send = '\t';
-        break;
-      case 'Ctrl+C':
-        send = '\x03';
-        break;
-
-      case '↑':
-        send = '\x1B[A';
-        break;
-      case '↓':
-        send = '\x1B[B';
-        break;
-      case '→':
-        send = '\x1B[C';
-        break;
-      case '←':
-        send = '\x1B[D';
-        break;
-
-      case 'Home':
-        send = '\x1B[H';
-        break;
-      case 'End':
-        send = '\x1B[F';
-        break;
-      case 'PgUp':
-        send = '\x1B[5~';
-        break;
-      case 'PgDn':
-        send = '\x1B[6~';
-        break;
-
-      default:
-        send = key;
-        break;
+    if (key == 'A-') {
+      _changeTerminalFontSize(-terminalFontSizeStep);
+      return;
+    }
+    if (key == 'A+') {
+      _changeTerminalFontSize(terminalFontSizeStep);
+      return;
+    }
+    if (key == 'Copy') {
+      unawaited(_copyCurrentSelection());
+      return;
+    }
+    if (key == 'Paste') {
+      unawaited(_pasteClipboardText());
+      return;
+    }
+    if (key == 'Shift' || key == 'Fn' || key == 'Keyboard' || key == 'Scroll') {
+      return;
     }
 
-    _terminalModel.sendVirtualKey(send);
+    _terminalModel.sendVirtualKey(terminalKeyData(key));
   }
 
   // https://github.com/TerminalStudio/xterm.dart/issues/42#issuecomment-877495472
@@ -806,9 +1136,9 @@ class _TerminalPageState extends State<TerminalPage>
     return isWeb
         ? TerminalStyle(
             fontFamily: _robotoMonoFontFamily,
-            fontSize: 14,
+            fontSize: _terminalFontSize,
           )
-        : const TerminalStyle();
+        : TerminalStyle(fontSize: _terminalFontSize);
   }
 
   @override

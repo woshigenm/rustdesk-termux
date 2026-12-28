@@ -75,6 +75,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _enableStartOnBoot = false;
   var _checkUpdateOnStartup = false;
   var _showTerminalExtraKeys = false;
+  var _terminalVolumeKeysEnabled = true;
+  var _terminalBellEnabled = true;
   var _floatingWindowDisabled = false;
   var _keepScreenOn = KeepScreenOn.duringControlled; // relay on floating window
   var _enableAbr = false;
@@ -157,6 +159,10 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         mainGetLocalBoolOptionSync(kOptionKeepAwakeDuringOutgoingSessions);
     _showTerminalExtraKeys =
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
+    _terminalVolumeKeysEnabled =
+        mainGetLocalBoolOptionSync(kOptionEnableTerminalVolumeKeys);
+    _terminalBellEnabled =
+        mainGetLocalBoolOptionSync(kOptionEnableTerminalBell);
   }
 
   @override
@@ -679,6 +685,43 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         },
       ),
     );
+
+    if (isAndroid) {
+      enhancementsTiles.add(
+        SettingsTile.switchTile(
+          initialValue: _terminalVolumeKeysEnabled,
+          title:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(translate('Use volume keys as Ctrl and Alt')),
+          ]),
+          onToggle: (bool v) async {
+            await mainSetLocalBoolOption(kOptionEnableTerminalVolumeKeys, v);
+            final newValue =
+                mainGetLocalBoolOptionSync(kOptionEnableTerminalVolumeKeys);
+            setState(() {
+              _terminalVolumeKeysEnabled = newValue;
+            });
+          },
+        ),
+      );
+      enhancementsTiles.add(
+        SettingsTile.switchTile(
+          initialValue: _terminalBellEnabled,
+          title:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(translate('Vibrate on terminal bell')),
+          ]),
+          onToggle: (bool v) async {
+            await mainSetLocalBoolOption(kOptionEnableTerminalBell, v);
+            final newValue =
+                mainGetLocalBoolOptionSync(kOptionEnableTerminalBell);
+            setState(() {
+              _terminalBellEnabled = newValue;
+            });
+          },
+        ),
+      );
+    }
 
     onFloatingWindowChanged(bool toValue) async {
       if (toValue) {

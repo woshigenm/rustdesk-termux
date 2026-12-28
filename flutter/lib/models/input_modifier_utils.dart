@@ -58,8 +58,12 @@ String applyTerminalInputModifiers(
   String data, {
   required bool ctrlLocked,
   required bool altLocked,
+  bool shiftLocked = false,
 }) {
   var result = data;
+  if (shiftLocked) {
+    result = _applyTerminalShiftModifier(result);
+  }
   if (ctrlLocked) {
     result = _applyTerminalCtrlModifier(result);
   }
@@ -122,6 +126,7 @@ String prepareTerminalInputPayload(
   required bool bracketedPasteMode,
   required bool ctrlLocked,
   required bool altLocked,
+  bool shiftLocked = false,
 }) {
   if (source == TerminalInputSource.paste) {
     return terminalPastePayload(
@@ -134,11 +139,13 @@ String prepareTerminalInputPayload(
   if (isMobileOrWebMobile && result == '\n') {
     result = '\r';
   }
-  if ((ctrlLocked || altLocked) && shouldApplyTerminalInputModifiers(result)) {
+  if ((ctrlLocked || altLocked || shiftLocked) &&
+      shouldApplyTerminalInputModifiers(result)) {
     result = applyTerminalInputModifiers(
       result,
       ctrlLocked: ctrlLocked,
       altLocked: altLocked,
+      shiftLocked: shiftLocked,
     );
   }
   return result;
@@ -185,6 +192,14 @@ bool shouldClearTerminalModifiersWhenRow3Collapses({
   required bool altLocked,
 }) {
   return wasExpanded && !willExpand && (ctrlLocked || altLocked);
+}
+
+String _applyTerminalShiftModifier(String data) {
+  final graphemes = data.characters.toList(growable: false);
+  if (graphemes.length != 1) {
+    return data;
+  }
+  return graphemes.single.toUpperCase();
 }
 
 String _applyTerminalCtrlModifier(String data) {

@@ -16,6 +16,10 @@ void main() {
         terminalKeyboardRow3Keys,
         ['Ctrl', 'Alt', '-', 'PgUp', 'PgDn'],
       );
+      expect(
+        terminalKeyboardRow4Keys,
+        ['A-', 'A+', 'Copy', 'Paste'],
+      );
     });
   });
 }
