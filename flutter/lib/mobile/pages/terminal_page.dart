@@ -112,8 +112,8 @@ class _TerminalPageState extends State<TerminalPage>
   late FFI _ffi;
   late TerminalModel _terminalModel;
   double? _cellHeight;
-  double _sysKeyboardHeight = 0;
-  Timer? _keyboardDebounce;
+  double _lastImeBottomInset = 0;
+  bool _extraKeysBarVisible = false;
   late bool _showTerminalExtraKeys;
   // Ctrl lock state for virtual keyboard: active key presses are mapped to control codes
   bool _ctrlLocked = false;
@@ -463,7 +463,6 @@ class _TerminalPageState extends State<TerminalPage>
     // Unregister terminal model from FFI
     _ffi.unregisterTerminalModel(widget.terminalId);
     _terminalModel.dispose();
-    _keyboardDebounce?.cancel();
     _terminalClipboardNotice.clear();
     _terminalClipboardNoticeController?.close();
     WidgetsBinding.instance.removeObserver(this);
@@ -492,16 +491,20 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   @override
-  void didChangeMetrics() {
-    super.didChangeMetrics();
-
-    _keyboardDebounce?.cancel();
-    _keyboardDebounce = Timer(const Duration(milliseconds: 20), () {
-      final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-      setState(() {
-        _sysKeyboardHeight = bottomInset;
-      });
-    });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    if (bottomInset <= 0) {
+      _extraKeysBarVisible = false;
+    } else if (_lastImeBottomInset <= 0 ||
+        bottomInset > _lastImeBottomInset + 0.5) {
+      _extraKeysBarVisible = _showTerminalExtraKeys;
+    } else if (bottomInset < _lastImeBottomInset - 0.5) {
+      // Hide as soon as the IME starts collapsing instead of following the
+      // keyboard's slide-down animation and lingering for ~0.5s.
+      _extraKeysBarVisible = false;
+    }
+    _lastImeBottomInset = bottomInset;
   }
 
   double get _extraKeysBarHeight => _extraKeyRows.fold(
@@ -509,14 +512,12 @@ class _TerminalPageState extends State<TerminalPage>
         (height, row) => height + terminalKeyboardKeyHeight + 1,
       );
 
-  EdgeInsets _calculatePadding(double heightPx) {
+  EdgeInsets _calculatePadding(double heightPx, double sysKeyboardHeight) {
     if (_cellHeight == null) {
       return const EdgeInsets.symmetric(horizontal: 5.0, vertical: 2.0);
     }
-    final extraKeysHeight = _showTerminalExtraKeys && _sysKeyboardHeight > 0
-        ? _extraKeysBarHeight
-        : 0.0;
-    final realHeight = heightPx - _sysKeyboardHeight - extraKeysHeight;
+    final extraKeysHeight = _extraKeysBarVisible ? _extraKeysBarHeight : 0.0;
+    final realHeight = heightPx - sysKeyboardHeight - extraKeysHeight;
     final rows = (realHeight / _cellHeight!).floor();
     final extraSpace = realHeight - rows * _cellHeight!;
     final topBottom = max(0.0, extraSpace / 2.0);
@@ -524,7 +525,7 @@ class _TerminalPageState extends State<TerminalPage>
         left: 5.0,
         right: 5.0,
         top: topBottom,
-        bottom: topBottom + _sysKeyboardHeight + extraKeysHeight);
+        bottom: topBottom + sysKeyboardHeight + extraKeysHeight);
   }
 
   /// Pastes clipboard text through TerminalModel so keyboard-only modifiers and
@@ -598,6 +599,7 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   Widget buildBody() {
+    final sysKeyboardHeight = MediaQuery.viewInsetsOf(context).bottom;
     final scaffold = Scaffold(
       resizeToAvoidBottomInset:
           false, // Disable automatic layout adjustment; manually control UI updates to prevent flickering when the keyboard shows/hides
@@ -629,7 +631,7 @@ class _TerminalPageState extends State<TerminalPage>
                       _terminalModel.terminalController,
                       fallback: _handleTerminalKeyEvent,
                     ),
-                    padding: _calculatePadding(heightPx),
+                    padding: _calculatePadding(heightPx, sysKeyboardHeight),
                     onSecondaryTapDown: (details, offset) async {
                       final selection =
                           _terminalModel.terminalController.selection;
@@ -661,8 +663,8 @@ class _TerminalPageState extends State<TerminalPage>
                 viewKey: _terminalViewKey,
               ),
             ),
-          if (_showTerminalExtraKeys && _sysKeyboardHeight > 0)
-            _buildFloatingKeyboard(),
+          if (_showTerminalExtraKeys && _extraKeysBarVisible)
+            _buildFloatingKeyboard(sysKeyboardHeight),
           if (isMobile)
             Positioned.fill(
               child: TerminalSelectionToolbar(
@@ -783,11 +785,11 @@ class _TerminalPageState extends State<TerminalPage>
     );
   }
 
-  Widget _buildFloatingKeyboard() {
+  Widget _buildFloatingKeyboard(double bottomInset) {
     return Positioned(
       left: 0,
       right: 0,
-      bottom: _sysKeyboardHeight,
+      bottom: bottomInset,
       child: Container(
         color: Theme.of(context).scaffoldBackgroundColor,
         padding: EdgeInsets.zero,
@@ -809,17 +811,20 @@ class _TerminalPageState extends State<TerminalPage>
       for (final row in _extraKeyRows)
         Padding(
           padding: const EdgeInsets.only(bottom: 1),
-          child: Row(
-            children: [
-              for (var i = 0; i < columns; i++) ...[
-                Expanded(
-                  child: i < row.length
-                      ? _buildExtraKeySpecButton(row[i])
-                      : const SizedBox(height: terminalKeyboardKeyHeight),
-                ),
-                if (i < columns - 1) const SizedBox(width: 1),
+          child: SizedBox(
+            height: terminalKeyboardKeyHeight,
+            child: Row(
+              children: [
+                for (var i = 0; i < columns; i++) ...[
+                  Expanded(
+                    child: i < row.length
+                        ? _buildExtraKeySpecButton(row[i])
+                        : const SizedBox(height: terminalKeyboardKeyHeight),
+                  ),
+                  if (i < columns - 1) const SizedBox(width: 1),
+                ],
               ],
-            ],
+            ),
           ),
         ),
     ];
@@ -995,8 +1000,9 @@ class _TerminalPageState extends State<TerminalPage>
         onLongPress: onLongPress,
         child: Text(text),
         style: ElevatedButton.styleFrom(
-          minimumSize:
-              const Size(terminalKeyboardKeyWidth, terminalKeyboardKeyHeight),
+          minimumSize: const Size(0, terminalKeyboardKeyHeight),
+          maximumSize: const Size(double.infinity, terminalKeyboardKeyHeight),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           padding: EdgeInsets.zero,
           textStyle: const TextStyle(fontSize: 12),
           backgroundColor: isLocked
