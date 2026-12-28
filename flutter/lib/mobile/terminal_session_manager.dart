@@ -251,6 +251,17 @@ class TerminalSessionManager extends ChangeNotifier {
     return added;
   }
 
+  /// Renames a session while keeping its terminal id and selection state.
+  bool renameSession(int terminalId, String label) {
+    final index = _indexOf(terminalId);
+    if (index < 0) return false;
+    final trimmed = label.trim();
+    if (trimmed.isEmpty || trimmed == _sessions[index].label) return true;
+    _sessions[index] = _sessions[index].copyWith(label: trimmed);
+    notifyListeners();
+    return true;
+  }
+
   /// Selects an existing session and notifies [onSessionSelected].
   bool selectSession(int terminalId) {
     final session = sessionById(terminalId);

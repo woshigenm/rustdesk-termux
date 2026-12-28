@@ -3,11 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 
 import '../../desktop/pages/terminal_connection_manager.dart';
+import '../terminal_session_drawer.dart';
 import '../terminal_session_manager.dart';
-import '../terminal_session_panel.dart';
 import 'terminal_page.dart';
 
 /// Mobile terminal host that keeps one [TerminalPage] alive per terminal
@@ -37,6 +38,7 @@ class MobileTerminalHostPage extends StatefulWidget {
 
 class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
   late final TerminalSessionManager _sessionManager;
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _wakelockKey = UniqueKey();
   bool _terminalVolumeKeysEnabled = false;
 
@@ -120,6 +122,11 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
   }
 
   Future<void> _handleBackPressed() async {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold != null && scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+      return;
+    }
     final ffi = TerminalConnectionManager.getExistingConnection(widget.id);
     if (ffi != null) {
       clientClose(ffi.sessionId, ffi);
@@ -128,29 +135,34 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
     }
   }
 
-  Future<void> _openSessionPanel() async {
-    await showTerminalSessionPanel<void>(
-      context,
-      manager: _sessionManager,
-      title: translate('Terminal'),
-      onNewSession: () {
-        Navigator.of(context).pop();
-        _sessionManager.createSession();
-      },
-      onSelectSession: (session) {
-        Navigator.of(context).pop();
-        _sessionManager.selectSession(session.terminalId);
-      },
-      onCloseSession: (session) async {
-        await _sessionManager.closeSession(
-          session.terminalId,
-          closeRemote: true,
-        );
-      },
-      onReconnectSession: (session) async {
-        await _sessionManager.reconnectSession(session.terminalId);
-      },
-    );
+  void _toggleSessionDrawer() {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold == null) return;
+    if (scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+    } else {
+      scaffold.openDrawer();
+    }
+  }
+
+  void _selectFromDrawer(TerminalSession session) {
+    _scaffoldKey.currentState?.closeDrawer();
+    _sessionManager.selectSession(session.terminalId);
+  }
+
+  void _newSessionFromDrawer() {
+    _scaffoldKey.currentState?.closeDrawer();
+    _sessionManager.createSession();
+  }
+
+  void _toggleKeyboardFromDrawer() {
+    _scaffoldKey.currentState?.closeDrawer();
+    final visible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    if (visible) {
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+    } else {
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+    }
   }
 
   @override
@@ -159,55 +171,62 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
       animation: _sessionManager,
       builder: (context, _) {
         final sessions = _sessionManager.sessions;
-        if (sessions.isEmpty) {
-          return Scaffold(
-            body: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(translate('No sessions')),
-                  const SizedBox(height: 12),
-                  ElevatedButton.icon(
-                    onPressed: () => _sessionManager.createSession(),
-                    icon: const Icon(Icons.add),
-                    label: Text(translate('New tab')),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        final selectedId =
-            _sessionManager.selectedTerminalId ?? sessions.first.terminalId;
+        final selectedId = _sessionManager.selectedTerminalId ??
+            sessions.firstOrNull?.terminalId;
         var selectedIndex = sessions.indexWhere(
           (session) => session.terminalId == selectedId,
         );
         if (selectedIndex < 0) selectedIndex = 0;
-        return IndexedStack(
-          index: selectedIndex,
-          sizing: StackFit.expand,
-          children: [
-            for (final session in sessions)
-              TerminalPage(
-                key: ValueKey('terminal_session_${session.terminalId}'),
-                id: widget.id,
-                loginMethod: widget.loginMethod,
-                password: widget.password,
-                isSharedPassword: widget.isSharedPassword,
-                forceRelay: widget.forceRelay,
-                connToken: widget.connToken,
-                terminalId: session.terminalId,
-                isActive: session.terminalId == selectedId,
-                embedded: true,
-                manageWakelock: false,
-                manageVolumeKeys: false,
-                autoReady: session.terminalId != 0,
-                onSessionClosed: () => _handleShellClosed(session.terminalId),
-                onBackPressed: _handleBackPressed,
-                onOpenSessions: _openSessionPanel,
-                onPersistentSessions: _handlePersistentSessions,
-              ),
-          ],
+        return Scaffold(
+          key: _scaffoldKey,
+          drawer: TerminalSessionDrawer(
+            manager: _sessionManager,
+            onSelectSession: _selectFromDrawer,
+            onNewSession: _newSessionFromDrawer,
+            onToggleKeyboard: _toggleKeyboardFromDrawer,
+          ),
+          body: sessions.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(translate('No sessions')),
+                      const SizedBox(height: 12),
+                      ElevatedButton.icon(
+                        onPressed: () => _sessionManager.createSession(),
+                        icon: const Icon(Icons.add),
+                        label: Text(translate('New tab')),
+                      ),
+                    ],
+                  ),
+                )
+              : IndexedStack(
+                  index: selectedIndex,
+                  sizing: StackFit.expand,
+                  children: [
+                    for (final session in sessions)
+                      TerminalPage(
+                        key: ValueKey('terminal_session_${session.terminalId}'),
+                        id: widget.id,
+                        loginMethod: widget.loginMethod,
+                        password: widget.password,
+                        isSharedPassword: widget.isSharedPassword,
+                        forceRelay: widget.forceRelay,
+                        connToken: widget.connToken,
+                        terminalId: session.terminalId,
+                        isActive: session.terminalId == selectedId,
+                        embedded: true,
+                        manageWakelock: false,
+                        manageVolumeKeys: false,
+                        autoReady: session.terminalId != 0,
+                        onSessionClosed: () =>
+                            _handleShellClosed(session.terminalId),
+                        onBackPressed: _handleBackPressed,
+                        onOpenSessions: _toggleSessionDrawer,
+                        onPersistentSessions: _handlePersistentSessions,
+                      ),
+                  ],
+                ),
         );
       },
     );

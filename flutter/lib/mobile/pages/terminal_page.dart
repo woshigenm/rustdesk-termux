@@ -167,7 +167,6 @@ class _TerminalPageState extends State<TerminalPage>
   // For iOS edge swipe gesture
   double _swipeStartX = 0;
   double _swipeCurrentX = 0;
-  DateTime? _upperEdgePointerDownAt;
   ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason>?
       _terminalClipboardNoticeController;
   final _terminalClipboardNotice = TerminalClipboardNoticeCoordinator<int>();
@@ -789,7 +788,6 @@ class _TerminalPageState extends State<TerminalPage>
       if (!widget.isActive) return buildBody();
       return WillPopScope(
         onWillPop: () async {
-          if (_consumeUpperEdgeSwipeForSessions()) return false;
           if (_terminalModel.terminalController.selection != null) {
             _terminalModel.terminalController.clearSelection();
             return false;
@@ -905,14 +903,6 @@ class _TerminalPageState extends State<TerminalPage>
       ),
     );
 
-    final content = widget.embedded && widget.onOpenSessions != null
-        ? Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: _recordUpperEdgePointerDown,
-            child: scaffold,
-          )
-        : scaffold;
-
     // Add iOS edge swipe gesture to exit (similar to Android back button)
     if (isIOS) {
       return LayoutBuilder(
@@ -961,36 +951,13 @@ class _TerminalPageState extends State<TerminalPage>
                 },
               ),
             },
-            child: content,
+            child: scaffold,
           );
         },
       );
     }
 
-    return content;
-  }
-
-  void _recordUpperEdgePointerDown(PointerDownEvent event) {
-    if (!widget.embedded || widget.onOpenSessions == null) return;
-    final size = MediaQuery.sizeOf(context);
-    final position = event.position;
-    const edgeWidth = 48.0;
-    final inUpperHalf = position.dy <= size.height * 0.5;
-    final onScreenSide =
-        position.dx <= edgeWidth || position.dx >= size.width - edgeWidth;
-    _upperEdgePointerDownAt =
-        inUpperHalf && onScreenSide ? DateTime.now() : null;
-  }
-
-  bool _consumeUpperEdgeSwipeForSessions() {
-    final downAt = _upperEdgePointerDownAt;
-    _upperEdgePointerDownAt = null;
-    if (downAt == null || widget.onOpenSessions == null) return false;
-    if (DateTime.now().difference(downAt) > const Duration(seconds: 2)) {
-      return false;
-    }
-    widget.onOpenSessions!.call();
-    return true;
+    return scaffold;
   }
 
   Widget _buildCloseButton() {
@@ -1185,7 +1152,8 @@ class _TerminalPageState extends State<TerminalPage>
       key == 'Copy' ||
       key == 'Paste' ||
       key == 'Keyboard' ||
-      key == 'Scroll';
+      key == 'Scroll' ||
+      key == 'DRAWER';
 
   Widget _buildShiftKeyButton({String label = 'Shift'}) {
     return _buildModifierToggleButton(
@@ -1337,6 +1305,10 @@ class _TerminalPageState extends State<TerminalPage>
     }
     if (key == 'Scroll') {
       _toggleTerminalAutoScrollLock();
+      return;
+    }
+    if (key == 'DRAWER') {
+      widget.onOpenSessions?.call();
       return;
     }
     if (key == 'Shift' || key == 'Fn') {
