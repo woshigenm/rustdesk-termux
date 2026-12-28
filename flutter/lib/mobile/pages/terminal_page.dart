@@ -841,14 +841,13 @@ class _TerminalPageState extends State<TerminalPage>
     }
     final display = _localizedExtraKeyDisplay(spec);
     final popup = spec.popup;
-    final isZoom = spec.key == 'A-' || spec.key == 'A+';
     return TerminalExtraKeyButton(
       label: display,
       repeat: spec.isRepetitive,
       popupLabel: popup == null ? null : _localizedExtraKeyDisplay(popup),
       onPopupPressed: popup == null ? null : () => _executeExtraKeySpec(popup),
       onPressed: () => _executeExtraKeySpec(spec),
-      hapticFeedback: !isZoom,
+      hapticFeedback: false,
       width: double.infinity,
       height: terminalKeyboardKeyHeight,
     );
@@ -1003,6 +1002,7 @@ class _TerminalPageState extends State<TerminalPage>
           minimumSize: const Size(0, terminalKeyboardKeyHeight),
           maximumSize: const Size(double.infinity, terminalKeyboardKeyHeight),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          enableFeedback: false,
           padding: EdgeInsets.zero,
           textStyle: const TextStyle(fontSize: 12),
           backgroundColor: isLocked
