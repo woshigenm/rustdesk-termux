@@ -40,6 +40,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
   late final TerminalSessionManager _sessionManager;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _wakelockKey = UniqueKey();
+  final _keyboardToggles = <int, VoidCallback>{};
   bool _terminalVolumeKeysEnabled = false;
 
   @override
@@ -77,6 +78,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
     TerminalSession session,
     bool closeRemote,
   ) async {
+    _keyboardToggles.remove(session.terminalId);
     final ffi = TerminalConnectionManager.getExistingConnection(widget.id);
     final model = ffi?.terminalModels[session.terminalId];
     if (closeRemote && model != null) {
@@ -155,14 +157,30 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
     _sessionManager.createSession();
   }
 
+  void _newNamedSessionFromDrawer(String label) {
+    _scaffoldKey.currentState?.closeDrawer();
+    _sessionManager.createSession(label: label);
+  }
+
   void _toggleKeyboardFromDrawer() {
     _scaffoldKey.currentState?.closeDrawer();
-    final visible = MediaQuery.viewInsetsOf(context).bottom > 0;
-    if (visible) {
-      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
-    } else {
-      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
-    }
+    final selectedId = _sessionManager.selectedTerminalId;
+    final toggle = selectedId == null ? null : _keyboardToggles[selectedId];
+    Future<void>.delayed(const Duration(milliseconds: 260), () {
+      if (!mounted) return;
+      if (toggle != null) {
+        toggle();
+        return;
+      }
+      final visible = MediaQuery.viewInsetsOf(context).bottom > 0;
+      if (visible) {
+        unawaited(
+            SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+      } else {
+        unawaited(
+            SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+      }
+    });
   }
 
   @override
@@ -173,6 +191,8 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
         final sessions = _sessionManager.sessions;
         final selectedId = _sessionManager.selectedTerminalId ??
             sessions.firstOrNull?.terminalId;
+        final connectionAlreadyExists =
+            TerminalConnectionManager.getExistingConnection(widget.id) != null;
         var selectedIndex = sessions.indexWhere(
           (session) => session.terminalId == selectedId,
         );
@@ -184,6 +204,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
             manager: _sessionManager,
             onSelectSession: _selectFromDrawer,
             onNewSession: _newSessionFromDrawer,
+            onNewNamedSession: _newNamedSessionFromDrawer,
             onToggleKeyboard: _toggleKeyboardFromDrawer,
           ),
           body: sessions.isEmpty
@@ -219,7 +240,10 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
                         embedded: true,
                         manageWakelock: false,
                         manageVolumeKeys: false,
-                        autoReady: session.terminalId != 0,
+                        autoReady: connectionAlreadyExists,
+                        onKeyboardToggleRegistered: (terminalId, toggle) {
+                          _keyboardToggles[terminalId] = toggle;
+                        },
                         onSessionClosed: () =>
                             _handleShellClosed(session.terminalId),
                         onBackPressed: _handleBackPressed,

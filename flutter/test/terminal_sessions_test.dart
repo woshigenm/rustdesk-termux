@@ -280,4 +280,27 @@ void main() {
       expect(manager.selectedTerminalId, 0);
     });
   });
+
+  group('session id lifecycle', () {
+    test('closing id is not reused until close completes', () async {
+      final completer = Completer<void>();
+      final manager = TerminalSessionManager(initialTerminalIds: [0]);
+      manager.onSessionClose = (session, closeRemote) => completer.future;
+
+      final second = manager.createSession();
+      expect(second.terminalId, 1);
+
+      final closing = manager.closeSession(0, closeRemote: false);
+      expect(manager.contains(0), isFalse);
+      expect(manager.allocateTerminalId(), 2);
+      expect(manager.restoreSessions([0]), isEmpty);
+
+      final createdWhileClosing = manager.createSession(terminalId: 0);
+      expect(createdWhileClosing.terminalId, 2);
+
+      completer.complete();
+      await closing;
+      expect(manager.allocateTerminalId(), 0);
+    });
+  });
 }

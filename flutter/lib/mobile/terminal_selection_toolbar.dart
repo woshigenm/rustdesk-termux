@@ -52,6 +52,8 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
 
   final _rootKey = GlobalKey();
   ScrollController? _scrollController;
+  bool _hadSelection = false;
+  bool _layoutRetryPending = false;
 
   @override
   void initState() {
@@ -80,7 +82,11 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final hasSelection = widget.controller.selection != null;
+    if (!hasSelection && !_hadSelection) return;
+    _hadSelection = hasSelection;
+    setState(() {});
   }
 
   void _syncScrollController() {
@@ -131,8 +137,11 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
               final renderTerminal = _renderTerminal();
               final rootBox = _rootBox();
               if (widget.viewKey != null &&
-                  (renderTerminal == null || rootBox == null)) {
+                  (renderTerminal == null || rootBox == null) &&
+                  !_layoutRetryPending) {
+                _layoutRetryPending = true;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
+                  _layoutRetryPending = false;
                   if (mounted) setState(() {});
                 });
               }

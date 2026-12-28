@@ -97,6 +97,7 @@ class TerminalPage extends StatefulWidget {
     this.onBackPressed,
     this.onOpenSessions,
     this.onPersistentSessions,
+    this.onKeyboardToggleRegistered,
   }) : super(key: key);
   final String id;
   final String loginMethod;
@@ -114,6 +115,8 @@ class TerminalPage extends StatefulWidget {
   final Future<void> Function()? onBackPressed;
   final VoidCallback? onOpenSessions;
   final ValueChanged<List<int>>? onPersistentSessions;
+  final void Function(int terminalId, VoidCallback toggle)?
+      onKeyboardToggleRegistered;
 
   @override
   State<TerminalPage> createState() => _TerminalPageState();
@@ -262,6 +265,10 @@ class _TerminalPageState extends State<TerminalPage>
         ) ??
         (isWeb ? 14.0 : defaultTerminalFontSize);
     _terminalTheme = readTerminalTheme();
+    widget.onKeyboardToggleRegistered?.call(
+      widget.terminalId,
+      _toggleTerminalSoftKeyboard,
+    );
     _terminalModel.onBell = _handleTerminalBell;
     _terminalModel.terminal.addListener(_handleTerminalActivityForScrollLock);
     if (widget.manageWakelock) {
@@ -631,11 +638,27 @@ class _TerminalPageState extends State<TerminalPage>
   @override
   void didUpdateWidget(TerminalPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isActive != widget.isActive && _terminalVolumeKeysEnabled) {
+    if (oldWidget.isActive != widget.isActive) {
+      if (_terminalVolumeKeysEnabled) {
+        if (widget.isActive) {
+          TerminalVolumeKeyEvents.setHandler(_handleTerminalVolumeKeyEvent);
+        } else {
+          TerminalVolumeKeyEvents.clearHandler(_handleTerminalVolumeKeyEvent);
+        }
+      }
       if (widget.isActive) {
-        TerminalVolumeKeyEvents.setHandler(_handleTerminalVolumeKeyEvent);
-      } else {
-        TerminalVolumeKeyEvents.clearHandler(_handleTerminalVolumeKeyEvent);
+        final nextFontSize = parseTerminalFontSize(
+              bind.mainGetLocalOption(key: kOptionTerminalFontSize),
+            ) ??
+            (isWeb ? 14.0 : defaultTerminalFontSize);
+        final nextTheme = readTerminalTheme();
+        if (nextFontSize != _terminalFontSize ||
+            !identical(nextTheme, _terminalTheme)) {
+          setState(() {
+            _terminalFontSize = nextFontSize;
+            _terminalTheme = nextTheme;
+          });
+        }
       }
     }
   }

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 
 import 'terminal_session_manager.dart';
@@ -23,6 +22,7 @@ class TerminalSessionDrawer extends StatelessWidget {
     required this.onSelectSession,
     required this.onNewSession,
     required this.onToggleKeyboard,
+    this.onNewNamedSession,
     this.onRenameSession,
   });
 
@@ -30,6 +30,7 @@ class TerminalSessionDrawer extends StatelessWidget {
   final ValueChanged<TerminalSession> onSelectSession;
   final VoidCallback onNewSession;
   final VoidCallback onToggleKeyboard;
+  final ValueChanged<String>? onNewNamedSession;
   final Future<void> Function(TerminalSession session, String label)?
       onRenameSession;
 
@@ -101,7 +102,12 @@ class TerminalSessionDrawer extends StatelessWidget {
     controller.dispose();
     final trimmed = label?.trim() ?? '';
     if (trimmed.isEmpty) return;
-    manager.createSession(label: trimmed);
+    final callback = onNewNamedSession;
+    if (callback != null) {
+      callback(trimmed);
+    } else {
+      manager.createSession(label: trimmed);
+    }
   }
 
   @override
@@ -203,15 +209,5 @@ class TerminalSessionDrawer extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-/// Toggles the IME, matching Termux's drawer keyboard button.
-void toggleTerminalSoftKeyboardFromDrawer(BuildContext context) {
-  final visible = MediaQuery.viewInsetsOf(context).bottom > 0;
-  if (visible) {
-    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
-  } else {
-    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
   }
 }

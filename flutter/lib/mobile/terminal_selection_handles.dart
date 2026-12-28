@@ -48,6 +48,7 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
   int _autoScrollDirection = 0;
   Timer? _autoScrollTimer;
   bool _layoutRetryPending = false;
+  bool _hadSelection = false;
 
   @override
   void initState() {
@@ -64,6 +65,7 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_onChanged);
       widget.controller.addListener(_onChanged);
+      _hadSelection = widget.controller.selection != null;
     }
     if (!identical(oldWidget.terminal, widget.terminal)) {
       oldWidget.terminal.removeListener(_onChanged);
@@ -84,19 +86,19 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
 
   void _onChanged() {
     if (!mounted) return;
-    if (widget.controller.selection == null && _draggingStart != null) {
+    final hasSelection = widget.controller.selection != null;
+    if (!hasSelection && _draggingStart != null) {
       _clearDrag();
     }
+    if (!hasSelection && !_hadSelection) return;
+    _hadSelection = hasSelection;
     setState(() {});
   }
 
   void _syncScrollController() {
     if (!mounted) return;
     final controller = widget.viewKey.currentState?.widget.scrollController;
-    if (identical(controller, _scrollController)) {
-      setState(() {});
-      return;
-    }
+    if (identical(controller, _scrollController)) return;
     _scrollController?.removeListener(_onChanged);
     _scrollController = controller;
     _scrollController?.addListener(_onChanged);

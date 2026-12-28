@@ -127,6 +127,7 @@ Uri? parseTerminalUrlUri(String raw) {
     return null;
   }
 
+  if (_authorityContainsNonAscii(candidate)) return null;
   final uri = Uri.tryParse(candidate);
   if (uri == null) return null;
   final scheme = uri.scheme.toLowerCase();
@@ -174,19 +175,25 @@ List<TerminalUrlMatch> findTerminalUrlsInBufferLine(Buffer buffer, int line) {
   final projection = _LineProjection.fromBufferLine(buffer.lines[line]);
   if (projection.text.isEmpty) return const [];
 
+  final continuesOnNextLine =
+      line + 1 < buffer.height && buffer.lines[line + 1].isWrapped;
+  final trimmedLineLength =
+      continuesOnNextLine ? projection.text.trimRight().length : -1;
+
   final textMatches = findTerminalUrls(projection.text, line: line);
   if (textMatches.isEmpty) return const [];
 
   return [
     for (final match in textMatches)
-      TerminalUrlMatch(
-        rawText: match.rawText,
-        uri: match.uri,
-        displayText: match.displayText,
-        start: projection.startColumnForOffset(match.start),
-        end: projection.endColumnForOffset(match.end),
-        line: line,
-      ),
+      if (!(continuesOnNextLine && match.end >= trimmedLineLength))
+        TerminalUrlMatch(
+          rawText: match.rawText,
+          uri: match.uri,
+          displayText: match.displayText,
+          start: projection.startColumnForOffset(match.start),
+          end: projection.endColumnForOffset(match.end),
+          line: line,
+        ),
   ];
 }
 
@@ -228,7 +235,10 @@ TerminalUrlMatch? findTerminalUrlAtTerminalCell(
 
 final _urlStartPattern = RegExp(r'https?://|www\.', caseSensitive: false);
 
+const int _maxTerminalUrlLength = 4096;
+
 const _trailingPunctuation = <int>{
+  0x2A, // * (markdown emphasis)
   0x2E, // .
   0x2C, // ,
   0x3B, // ;
@@ -257,6 +267,18 @@ const _trailingPunctuation = <int>{
 bool _hasHttpSchemePrefix(String value) {
   final lower = value.toLowerCase();
   return lower.startsWith('http://') || lower.startsWith('https://');
+}
+
+bool _authorityContainsNonAscii(String value) {
+  if (!_hasHttpSchemePrefix(value)) return true;
+  final lower = value.toLowerCase();
+  var index = lower.startsWith('https://') ? 8 : 7;
+  for (; index < value.length; index++) {
+    final unit = value.codeUnitAt(index);
+    if (unit == 0x2F || unit == 0x3F || unit == 0x23) break;
+    if (unit > 0x7F) return true;
+  }
+  return false;
 }
 
 bool _isAsciiAlphaNum(int unit) {
@@ -339,10 +361,26 @@ int _scanUrlEnd(String text, int start) {
   var parens = 0;
   var squares = 0;
   var braces = 0;
+  final prefixLength = text.length - start < 8 ? text.length - start : 8;
+  final prefix = text.substring(start, start + prefixLength).toLowerCase();
+  final schemeLength = prefix.startsWith('https://')
+      ? 8
+      : (prefix.startsWith('http://') ? 7 : 0);
+  var inAuthority = true;
 
   while (index < text.length) {
+    if (index - start >= _maxTerminalUrlLength) return start;
     final unit = text.codeUnitAt(index);
     if (_isUrlTerminator(unit)) break;
+
+    if (index >= start + schemeLength && inAuthority) {
+      // Host names are ASCII/IDNA; stop before following CJK prose such as
+      // `https://example.com然后继续`.
+      if (unit > 0x7F) break;
+      if (unit == 0x2F || unit == 0x3F || unit == 0x23) {
+        inAuthority = false;
+      }
+    }
 
     // A comma or semicolon immediately followed by another URL separates
     // URLs instead of being part of the first one.
@@ -376,6 +414,7 @@ int _scanUrlEnd(String text, int start) {
 
 TerminalUrlMatch? _buildMatch(String text, int start, int scanEnd, int line) {
   if (scanEnd <= start) return null;
+  if (scanEnd - start > _maxTerminalUrlLength) return null;
   final cleaned = _trimTrailingUrlPunctuation(text.substring(start, scanEnd));
   if (cleaned.isEmpty) return null;
 
@@ -392,16 +431,22 @@ TerminalUrlMatch? _buildMatch(String text, int start, int scanEnd, int line) {
   );
 }
 
+List<int> _prefixCounts(String value, int unit) {
+  final counts = List<int>.filled(value.length + 1, 0);
+  for (var i = 0; i < value.length; i++) {
+    counts[i + 1] = counts[i] + (value.codeUnitAt(i) == unit ? 1 : 0);
+  }
+  return counts;
+}
+
 String _trimTrailingUrlPunctuation(String value) {
   var end = value.length;
-
-  int countUnit(int unit, int limit) {
-    var count = 0;
-    for (var i = 0; i < limit; i++) {
-      if (value.codeUnitAt(i) == unit) count++;
-    }
-    return count;
-  }
+  final openParen = _prefixCounts(value, 0x28);
+  final closeParen = _prefixCounts(value, 0x29);
+  final openSquare = _prefixCounts(value, 0x5B);
+  final closeSquare = _prefixCounts(value, 0x5D);
+  final openBrace = _prefixCounts(value, 0x7B);
+  final closeBrace = _prefixCounts(value, 0x7D);
 
   while (end > 0) {
     final unit = value.codeUnitAt(end - 1);
@@ -411,29 +456,31 @@ String _trimTrailingUrlPunctuation(String value) {
     }
 
     // Drop unmatched closing brackets only; balanced ones belong to the URL.
-    if (unit == 0x29 || unit == 0x5D || unit == 0x7D) {
-      final open = unit == 0x29
-          ? 0x28
-          : unit == 0x5D
-              ? 0x5B
-              : 0x7B;
-      if (countUnit(unit, end) > countUnit(open, end)) {
-        end--;
-        continue;
-      }
+    if (unit == 0x29 && closeParen[end] > openParen[end]) {
+      end--;
+      continue;
+    }
+    if (unit == 0x5D && closeSquare[end] > openSquare[end]) {
+      end--;
+      continue;
+    }
+    if (unit == 0x7D && closeBrace[end] > openBrace[end]) {
+      end--;
+      continue;
     }
 
     // Likewise drop an unbalanced opening bracket left at the very end.
-    if (unit == 0x28 || unit == 0x5B || unit == 0x7B) {
-      final close = unit == 0x28
-          ? 0x29
-          : unit == 0x5B
-              ? 0x5D
-              : 0x7D;
-      if (countUnit(unit, end) > countUnit(close, end)) {
-        end--;
-        continue;
-      }
+    if (unit == 0x28 && openParen[end] > closeParen[end]) {
+      end--;
+      continue;
+    }
+    if (unit == 0x5B && openSquare[end] > closeSquare[end]) {
+      end--;
+      continue;
+    }
+    if (unit == 0x7B && openBrace[end] > closeBrace[end]) {
+      end--;
+      continue;
     }
 
     break;
@@ -470,12 +517,21 @@ class _LineProjection {
     var textOffset = 0;
 
     final cellCount = line.length;
+    var skipContinuationColumn = -1;
     for (var column = 0; column < cellCount; column++) {
+      if (column == skipContinuationColumn) continue;
       final codePoint = line.getCodePoint(column);
-      final width = line.getWidth(column);
-      if (codePoint == 0 || width <= 0) continue;
+      var width = line.getWidth(column);
+      if (codePoint == 0) {
+        // xterm stores empty cells with width 0; preserve them as gaps so tab
+        // stops and cursor-positioned text are not concatenated.
+        width = width > 0 ? width : 1;
+      } else if (width <= 0) {
+        continue;
+      }
+      if (width == 2) skipContinuationColumn = column + 1;
 
-      final char = String.fromCharCode(codePoint);
+      final char = codePoint == 0 ? ' ' : String.fromCharCode(codePoint);
       builder.write(char);
       chars.add(
         _ProjectedChar(

@@ -58,6 +58,7 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   DragStartDetails? _lastDragStartDetails;
 
   LongPressStartDetails? _lastLongPressStartDetails;
+  bool _tapSuppressed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -129,8 +130,10 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
     if (widget.terminalController.selection != null) {
       // A single tap only dismisses the selection; don't report the press or
       // move focus/keyboard until the tap completes.
+      _tapSuppressed = true;
       return;
     }
+    _tapSuppressed = false;
     // onTapDown is special, as it will always call the supplied callback.
     // The TerminalView depends on it to bring the terminal into focus.
     _tapDown(
@@ -142,8 +145,13 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onSingleTapUp(TapUpDetails details) {
-    if (widget.terminalController.selection != null) {
-      widget.terminalController.clearSelection();
+    final selection = widget.terminalController.selection;
+    final suppressed = _tapSuppressed || selection != null;
+    _tapSuppressed = false;
+    if (suppressed) {
+      if (selection != null) {
+        widget.terminalController.clearSelection();
+      }
       return;
     }
     _tapUp(

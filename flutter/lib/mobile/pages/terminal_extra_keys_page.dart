@@ -28,8 +28,15 @@ String? terminalExtraKeysValidationError(String source) {
 Future<String?> saveTerminalExtraKeysConfig(String source) async {
   final error = terminalExtraKeysValidationError(source);
   if (error != null) return error;
-  await bind.mainSetLocalOption(key: kOptionTerminalExtraKeys, value: source);
-  return null;
+  try {
+    await bind.mainSetLocalOption(
+      key: kOptionTerminalExtraKeys,
+      value: source,
+    );
+    return null;
+  } catch (error) {
+    return error.toString();
+  }
 }
 
 /// Saves an empty local option so TerminalPage falls back to its built-in
@@ -88,8 +95,7 @@ class _TerminalExtraKeysPageState extends State<TerminalExtraKeysPage> {
 
   String get _defaultConfigText => termuxDefaultExtraKeysJson.trim();
 
-  String _formatError(String error) =>
-      '${translate('Invalid format')}: $error';
+  String _formatError(String error) => '${translate('Invalid format')}: $error';
 
   void _onChanged(String value) {
     final error = terminalExtraKeysValidationError(value);
@@ -118,7 +124,15 @@ class _TerminalExtraKeysPageState extends State<TerminalExtraKeysPage> {
 
   Future<void> _resetToDefaults() async {
     FocusScope.of(context).unfocus();
-    await resetTerminalExtraKeysConfig();
+    try {
+      await resetTerminalExtraKeysConfig();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _errorText = _formatError(error.toString());
+      });
+      return;
+    }
     if (!mounted) return;
     _controller.text = _defaultConfigText;
     setState(() {

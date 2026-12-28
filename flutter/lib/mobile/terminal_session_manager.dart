@@ -162,6 +162,9 @@ class TerminalSessionManager extends ChangeNotifier {
 
   bool contains(int terminalId) => _indexOf(terminalId) >= 0;
 
+  bool _isOccupied(int terminalId) =>
+      contains(terminalId) || _closingTerminalIds.contains(terminalId);
+
   TerminalSession? sessionById(int terminalId) {
     final index = _indexOf(terminalId);
     return index < 0 ? null : _sessions[index];
@@ -177,10 +180,10 @@ class TerminalSessionManager extends ChangeNotifier {
       if (preferred < 0) {
         throw ArgumentError.value(preferred, 'preferred', 'must be >= 0');
       }
-      if (!contains(preferred)) return preferred;
+      if (!_isOccupied(preferred)) return preferred;
     }
     var candidate = 0;
-    while (contains(candidate)) {
+    while (_isOccupied(candidate)) {
       candidate++;
     }
     return candidate;
@@ -195,6 +198,10 @@ class TerminalSessionManager extends ChangeNotifier {
   }) {
     if (terminalId != null && terminalId < 0) {
       throw ArgumentError.value(terminalId, 'terminalId', 'must be >= 0');
+    }
+    // Never reuse an id while its previous session is still closing.
+    if (terminalId != null && _closingTerminalIds.contains(terminalId)) {
+      terminalId = null;
     }
     final id = terminalId ?? allocateTerminalId();
     final existing = sessionById(id);
@@ -227,7 +234,7 @@ class TerminalSessionManager extends ChangeNotifier {
     final ids = terminalIds.where((id) => id >= 0).toSet().toList()..sort();
     final added = <TerminalSession>[];
     for (final id in ids) {
-      if (contains(id)) continue;
+      if (_isOccupied(id)) continue;
       final session = TerminalSession(
         terminalId: id,
         label: _labelBuilder(id),

@@ -141,7 +141,8 @@ Future<void> saveTerminalThemeId(String id) async {
   );
 }
 
-Future<void> resetTerminalTheme() => saveTerminalThemeId(defaultTerminalThemeId);
+Future<void> resetTerminalTheme() =>
+    saveTerminalThemeId(defaultTerminalThemeId);
 
 double terminalFontSizeFromOption(String value) =>
     parseTerminalFontSize(value) ?? defaultTerminalFontSize;
@@ -246,7 +247,16 @@ class _TerminalThemeSettingsTileState
       },
     );
     if (selected == null) return;
-    await saveTerminalThemeId(selected);
+    try {
+      await saveTerminalThemeId(selected);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('$error')),
+        );
+      }
+      return;
+    }
     if (!mounted) return;
     setState(() => _themeId = parseTerminalThemeId(selected));
   }
@@ -290,11 +300,20 @@ class _TerminalFontSizeSettingsTileState
   }
 
   Future<void> _setFontSize(double size) async {
+    final previous = _fontSize;
     final next = clampTerminalFontSize(size);
     if (next != _fontSize) {
       setState(() => _fontSize = next);
     }
-    await saveTerminalFontSize(next);
+    try {
+      await saveTerminalFontSize(next);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _fontSize = previous);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('$error')),
+      );
+    }
   }
 
   @override

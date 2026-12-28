@@ -67,18 +67,18 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
   // The down handler is force-run on success of a single tap and optimistically
   // run before a long press success.
   void _handleTapDown(TapDownDetails details) {
-    widget.onTapDown?.call(details);
-
     if (_doubleTapTimer != null &&
         _isWithinDoubleTapTolerance(details.globalPosition)) {
-      // If there was already a previous tap, the second down hold/tap is a
-      // double tap down.
+      // A double tap consumes the second press, so do not forward a mouse
+      // down event (or tap callback) that would have no matching up event.
       widget.onDoubleTapDown?.call(details);
 
       _doubleTapTimer!.cancel();
       _doubleTapTimeout();
       _isDoubleTap = true;
+      return;
     }
+    widget.onTapDown?.call(details);
   }
 
   void _handleTapUp(TapUpDetails details) {

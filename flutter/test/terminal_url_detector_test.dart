@@ -555,4 +555,47 @@ void main() {
           isNull);
     });
   });
+
+  group('review regressions', () {
+    test('stops before unpunctuated CJK text after the host', () {
+      final match = findFirstTerminalUrl('请访问https://example.com然后继续');
+      expect(match, isNotNull);
+      expect(match!.rawText, 'https://example.com');
+
+      final www = findFirstTerminalUrl('www.example.com结束');
+      expect(www, isNotNull);
+      expect(www!.rawText, 'www.example.com');
+      expect(www.uri.toString(), 'https://www.example.com');
+    });
+
+    test('strips markdown emphasis around a URL', () {
+      final match = findFirstTerminalUrl('**https://example.com/path**');
+      expect(match, isNotNull);
+      expect(match!.rawText, 'https://example.com/path');
+    });
+
+    test('does not concatenate text across tab/empty cells in buffer', () {
+      final terminal = Terminal();
+      terminal.write('foo\thttps://example.com/ok');
+      final urls = findTerminalUrlsInBufferLine(terminal.buffer, 0);
+      expect(urls, hasLength(1));
+      expect(urls.single.rawText, 'https://example.com/ok');
+      expect(
+        findTerminalUrlAtCell(
+          terminal.buffer,
+          CellOffset(urls.single.start, 0),
+        )?.rawText,
+        'https://example.com/ok',
+      );
+    });
+
+    test('does not return truncated URL from wrapped buffer line', () {
+      final terminal = Terminal();
+      terminal.resize(30, 10);
+      terminal.write('https://example.com/very/long/path/that/keeps/going');
+      expect(terminal.buffer.lines.length, greaterThan(1));
+      expect(terminal.buffer.lines[1].isWrapped, isTrue);
+      expect(findTerminalUrlsInBufferLine(terminal.buffer, 0), isEmpty);
+    });
+  });
 }
