@@ -872,6 +872,8 @@ class _TerminalPageState extends State<TerminalPage>
               ),
             ),
           ),
+          if (_showTerminalExtraKeys && _extraKeysBarVisible)
+            _buildFloatingKeyboard(sysKeyboardHeight),
           if (isMobile)
             Positioned.fill(
               child: TerminalSelectionHandles(
@@ -880,8 +882,6 @@ class _TerminalPageState extends State<TerminalPage>
                 viewKey: _terminalViewKey,
               ),
             ),
-          if (_showTerminalExtraKeys && _extraKeysBarVisible)
-            _buildFloatingKeyboard(sysKeyboardHeight),
           if (isMobile)
             Positioned.fill(
               child: TerminalSelectionToolbar(

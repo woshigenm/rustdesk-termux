@@ -41,6 +41,7 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
   final _rootKey = GlobalKey();
   ScrollController? _scrollController;
   bool? _draggingStart;
+  int? _dragPointer;
   CellOffset? _dragFixedCell;
   Offset? _dragGrabOffset;
   Offset? _lastDragGlobal;
@@ -195,17 +196,18 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
       top: top,
       width: size,
       height: size,
-      child: GestureDetector(
+      child: Listener(
         key: ValueKey(
           isStart
               ? 'terminal-selection-handle-start'
               : 'terminal-selection-handle-end',
         ),
         behavior: HitTestBehavior.opaque,
-        onPanStart: (details) => _startDrag(isStart, details.globalPosition),
-        onPanUpdate: (details) => _updateDrag(details.globalPosition),
-        onPanEnd: (_) => _endDrag(),
-        onPanCancel: _endDrag,
+        onPointerDown: (event) =>
+            _startDrag(isStart, event.pointer, event.position),
+        onPointerMove: (event) => _handlePointerMove(event),
+        onPointerUp: (event) => _handlePointerEnd(event.pointer),
+        onPointerCancel: (event) => _handlePointerEnd(event.pointer),
         child: CustomPaint(
           painter: _SelectionHandlePainter(
             color: widget.color,
@@ -216,12 +218,14 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
     );
   }
 
-  void _startDrag(bool isStart, Offset globalPosition) {
+  void _startDrag(bool isStart, int pointer, Offset globalPosition) {
+    if (_dragPointer != null && _dragPointer != pointer) return;
     final selection = widget.controller.selection;
     final renderTerminal = _renderTerminal();
     final rootBox = _rootBox();
     if (selection == null || renderTerminal == null || rootBox == null) return;
     final range = selection.normalized;
+    _dragPointer = pointer;
     _draggingStart = isStart;
     _dragFixedCell = isStart ? range.end : range.begin;
     _lastDragGlobal = globalPosition;
@@ -233,6 +237,16 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
     final globalAnchor = rootBox.localToGlobal(anchor);
     _dragGrabOffset = globalPosition - globalAnchor;
     _updateDrag(globalPosition);
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (event.pointer != _dragPointer) return;
+    _updateDrag(event.position);
+  }
+
+  void _handlePointerEnd(int pointer) {
+    if (pointer != _dragPointer) return;
+    _endDrag();
   }
 
   void _updateDrag(Offset globalPosition) {
@@ -304,6 +318,7 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
   void _clearDrag() {
     _stopAutoScroll();
     _draggingStart = null;
+    _dragPointer = null;
     _dragFixedCell = null;
     _dragGrabOffset = null;
     _lastDragGlobal = null;
