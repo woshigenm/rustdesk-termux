@@ -42,6 +42,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
   final _wakelockKey = UniqueKey();
   final _keyboardToggles = <int, VoidCallback>{};
   bool _terminalVolumeKeysEnabled = false;
+  bool _hasSelection = false;
 
   @override
   void initState() {
@@ -157,6 +158,11 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
     _sessionManager.createSession();
   }
 
+  void _handleSelectionChanged(bool hasSelection) {
+    if (!mounted || _hasSelection == hasSelection) return;
+    setState(() => _hasSelection = hasSelection);
+  }
+
   void _newNamedSessionFromDrawer(String label) {
     _scaffoldKey.currentState?.closeDrawer();
     _sessionManager.createSession(label: label);
@@ -200,6 +206,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
         return Scaffold(
           key: _scaffoldKey,
           resizeToAvoidBottomInset: false,
+          drawerEnableOpenDragGesture: !_hasSelection,
           drawer: TerminalSessionDrawer(
             manager: _sessionManager,
             onSelectSession: _selectFromDrawer,
@@ -249,6 +256,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
                         onBackPressed: _handleBackPressed,
                         onOpenSessions: _toggleSessionDrawer,
                         onPersistentSessions: _handlePersistentSessions,
+                        onSelectionChanged: _handleSelectionChanged,
                       ),
                   ],
                 ),

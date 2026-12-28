@@ -63,7 +63,7 @@ class TerminalSessionDrawer extends StatelessWidget {
         ],
       ),
     );
-    controller.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 400), controller.dispose);
     if (label == null || label.trim().isEmpty) return;
     final callback = onRenameSession;
     if (callback != null) {
@@ -99,7 +99,7 @@ class TerminalSessionDrawer extends StatelessWidget {
         ],
       ),
     );
-    controller.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 400), controller.dispose);
     final trimmed = label?.trim() ?? '';
     if (trimmed.isEmpty) return;
     final callback = onNewNamedSession;
@@ -112,100 +112,105 @@ class TerminalSessionDrawer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     return Drawer(
       key: terminalSessionDrawerKey,
       width: 240,
-      child: SafeArea(
-        child: AnimatedBuilder(
-          animation: manager,
-          builder: (context, _) {
-            final sessions = manager.sessions;
-            final selectedId = manager.selectedTerminalId;
-            return Column(
-              children: [
-                Expanded(
-                  child: sessions.isEmpty
-                      ? Center(child: Text(translate('No sessions')))
-                      : ListView.builder(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          itemCount: sessions.length,
-                          itemBuilder: (context, index) {
-                            final session = sessions[index];
-                            final selected = session.terminalId == selectedId;
-                            return ListTile(
-                              key: terminalSessionDrawerItemKey(
-                                session.terminalId,
-                              ),
-                              dense: true,
-                              selected: selected,
-                              leading: Text(
-                                '[${index + 1}]',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: selected
-                                      ? Theme.of(context)
-                                          .colorScheme
-                                          .onSecondaryContainer
-                                      : Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
+      child: AnimatedPadding(
+        duration: const Duration(milliseconds: 120),
+        padding: EdgeInsets.only(bottom: bottomInset),
+        child: SafeArea(
+          child: AnimatedBuilder(
+            animation: manager,
+            builder: (context, _) {
+              final sessions = manager.sessions;
+              final selectedId = manager.selectedTerminalId;
+              return Column(
+                children: [
+                  Expanded(
+                    child: sessions.isEmpty
+                        ? Center(child: Text(translate('No sessions')))
+                        : ListView.builder(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            itemCount: sessions.length,
+                            itemBuilder: (context, index) {
+                              final session = sessions[index];
+                              final selected = session.terminalId == selectedId;
+                              return ListTile(
+                                key: terminalSessionDrawerItemKey(
+                                  session.terminalId,
                                 ),
-                              ),
-                              title: Text(
-                                session.label,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontStyle: FontStyle.italic,
+                                dense: true,
+                                selected: selected,
+                                leading: Text(
+                                  '[${index + 1}]',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: selected
+                                        ? Theme.of(context)
+                                            .colorScheme
+                                            .onSecondaryContainer
+                                        : Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                  ),
                                 ),
-                              ),
-                              onTap: () => onSelectSession(session),
-                              onLongPress: () => unawaited(
-                                _renameSession(context, session),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-                const Divider(height: 1),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 4,
+                                title: Text(
+                                  session.label,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                                onTap: () => onSelectSession(session),
+                                onLongPress: () => unawaited(
+                                  _renameSession(context, session),
+                                ),
+                              );
+                            },
+                          ),
                   ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextButton(
-                          key: terminalSessionDrawerKeyboardButtonKey,
-                          onPressed: onToggleKeyboard,
-                          child: Text(
-                            translate('Toggle soft keyboard'),
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextButton(
+                            key: terminalSessionDrawerKeyboardButtonKey,
+                            onPressed: onToggleKeyboard,
+                            child: Text(
+                              translate('Toggle soft keyboard'),
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                            ),
                           ),
                         ),
-                      ),
-                      Expanded(
-                        child: TextButton(
-                          key: terminalSessionDrawerNewButtonKey,
-                          onPressed: onNewSession,
-                          onLongPress: () => unawaited(
-                            _newNamedSession(context),
-                          ),
-                          child: Text(
-                            translate('New session'),
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
+                        Expanded(
+                          child: TextButton(
+                            key: terminalSessionDrawerNewButtonKey,
+                            onPressed: onNewSession,
+                            onLongPress: () => unawaited(
+                              _newNamedSession(context),
+                            ),
+                            child: Text(
+                              translate('New session'),
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

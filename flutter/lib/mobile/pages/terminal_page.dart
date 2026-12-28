@@ -44,12 +44,15 @@ Widget _buildTerminalViewForPlatform({
   required FocusOnKeyEventCallback onKeyEvent,
   required void Function(TapDownDetails, CellOffset) onSecondaryTapDown,
   required GlobalKey<TerminalViewState> viewKey,
+  required FocusNode focusNode,
+  required bool autofocus,
 }) {
   if (reportMouseInput || reportTouchInput) {
     return TerminalMouseInteraction(
       terminal,
       controller: controller,
-      autofocus: true,
+      focusNode: focusNode,
+      autofocus: autofocus,
       textStyle: textStyle,
       theme: theme,
       deleteDetection: deleteDetection,
@@ -66,7 +69,8 @@ Widget _buildTerminalViewForPlatform({
     terminal,
     key: viewKey,
     controller: controller,
-    autofocus: true,
+    focusNode: focusNode,
+    autofocus: autofocus,
     textStyle: textStyle,
     theme: theme,
     deleteDetection: deleteDetection,
@@ -98,6 +102,7 @@ class TerminalPage extends StatefulWidget {
     this.onOpenSessions,
     this.onPersistentSessions,
     this.onKeyboardToggleRegistered,
+    this.onSelectionChanged,
   }) : super(key: key);
   final String id;
   final String loginMethod;
@@ -117,6 +122,7 @@ class TerminalPage extends StatefulWidget {
   final ValueChanged<List<int>>? onPersistentSessions;
   final void Function(int terminalId, VoidCallback toggle)?
       onKeyboardToggleRegistered;
+  final ValueChanged<bool>? onSelectionChanged;
 
   @override
   State<TerminalPage> createState() => _TerminalPageState();
@@ -164,7 +170,11 @@ class _TerminalPageState extends State<TerminalPage>
   late TerminalTheme _terminalTheme;
   late List<List<TerminalExtraKeySpec>> _extraKeyRows;
   final _terminalViewKey = GlobalKey<TerminalViewState>();
+  final _focusNode = FocusNode(debugLabel: 'TerminalPage');
   final _wakelockKey = UniqueKey();
+  Timer? _extraKeysRevealTimer;
+  bool _extraKeysHiddenByImeTransition = false;
+  bool _lastSelectionActive = false;
   final _bellThrottle = TerminalBellThrottle();
   final _autoScrollLock = TerminalAutoScrollLock();
   // For iOS edge swipe gesture
@@ -297,6 +307,14 @@ class _TerminalPageState extends State<TerminalPage>
     _terminalModel.clearShiftLock = () {
       if (_shiftLocked) setState(() => _shiftLocked = false);
     };
+    _terminalModel.mapFnInput = (data) {
+      if (!(_fnLocked || _fnPinned) || data.length != 1) return null;
+      final mapped = mapTerminalFnKey(data);
+      if (mapped == null || mapped == 'DRAWER') return null;
+      return terminalKeyData(mapped);
+    };
+    _terminalModel.clearFnLock = _clearFnOneShot;
+    _terminalModel.terminalController.addListener(_handleSelectionChanged);
     // Initialize terminal connection. Secondary sessions reuse an already
     // connected FFI, so peer_info/onReady will not fire again for them; open
     // them explicitly instead of showing a loading dialog that never closes.
@@ -635,10 +653,39 @@ class _TerminalPageState extends State<TerminalPage>
     ));
   }
 
+  void _handleSelectionChanged() {
+    if (!mounted || !widget.isActive) return;
+    final active = _terminalModel.terminalController.selection != null;
+    if (active != _lastSelectionActive) {
+      _lastSelectionActive = active;
+      widget.onSelectionChanged?.call(active);
+    }
+  }
+
   @override
   void didUpdateWidget(TerminalPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isActive != widget.isActive) {
+      if (!widget.isActive) {
+        _terminalViewKey.currentState?.closeKeyboard();
+        if (_lastSelectionActive) {
+          _lastSelectionActive = false;
+          widget.onSelectionChanged?.call(false);
+        }
+      } else {
+        _lastSelectionActive =
+            _terminalModel.terminalController.selection != null;
+        widget.onSelectionChanged?.call(_lastSelectionActive);
+        final shouldShowKeyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !widget.isActive) return;
+          if (shouldShowKeyboard) {
+            _terminalViewKey.currentState?.requestKeyboard();
+          } else {
+            _focusNode.requestFocus();
+          }
+        });
+      }
       if (_terminalVolumeKeysEnabled) {
         if (widget.isActive) {
           TerminalVolumeKeyEvents.setHandler(_handleTerminalVolumeKeyEvent);
@@ -678,6 +725,9 @@ class _TerminalPageState extends State<TerminalPage>
     _pinchZoom.reset();
     _terminalModel.terminal
         .removeListener(_handleTerminalActivityForScrollLock);
+    _terminalModel.terminalController.removeListener(_handleSelectionChanged);
+    _extraKeysRevealTimer?.cancel();
+    _focusNode.dispose();
     // Unregister terminal model from FFI
     _ffi.unregisterTerminalModel(widget.terminalId);
     _terminalModel.dispose();
@@ -714,13 +764,33 @@ class _TerminalPageState extends State<TerminalPage>
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     if (!_showTerminalExtraKeys || bottomInset <= 0) {
       _extraKeysBarVisible = false;
+      _extraKeysHiddenByImeTransition = false;
+      _extraKeysRevealTimer?.cancel();
     } else if (_lastImeBottomInset <= 0 ||
         bottomInset > _lastImeBottomInset + 0.5) {
       _extraKeysBarVisible = true;
+      _extraKeysHiddenByImeTransition = false;
+      _extraKeysRevealTimer?.cancel();
     } else if (bottomInset < _lastImeBottomInset * 0.7) {
       // Hide when the IME is clearly collapsing, but ignore small height
-      // changes (suggestion bar, keyboard layout settling) while it is open.
+      // changes while it is open. If the keyboard is still open after the
+      // transition settles (rotation, shorter keyboard layout), show again.
       _extraKeysBarVisible = false;
+      _extraKeysHiddenByImeTransition = true;
+      _extraKeysRevealTimer?.cancel();
+      final settledInset = bottomInset;
+      _extraKeysRevealTimer = Timer(const Duration(milliseconds: 250), () {
+        if (!mounted || !_showTerminalExtraKeys) return;
+        final current = MediaQuery.viewInsetsOf(context).bottom;
+        if (_extraKeysHiddenByImeTransition &&
+            current > 0 &&
+            (current - settledInset).abs() < 1) {
+          setState(() {
+            _extraKeysBarVisible = true;
+            _extraKeysHiddenByImeTransition = false;
+          });
+        }
+      });
     }
     _lastImeBottomInset = bottomInset;
   }
@@ -884,6 +954,8 @@ class _TerminalPageState extends State<TerminalPage>
                         }
                       },
                       viewKey: _terminalViewKey,
+                      focusNode: _focusNode,
+                      autofocus: widget.isActive,
                     ),
                   );
                   if (!isMobile) return terminalView;
@@ -1143,9 +1215,19 @@ class _TerminalPageState extends State<TerminalPage>
       final fnMapped = fn ? mapTerminalFnKey(token) : null;
       final String data;
       if (fnMapped != null) {
+        if (fnMapped == 'DRAWER') {
+          widget.onOpenSessions?.call();
+          if (_fnLocked) fnConsumed = true;
+          ctrl = false;
+          alt = false;
+          shift = false;
+          fn = _fnLocked || _fnPinned;
+          continue;
+        }
         data = terminalKeyData(fnMapped);
         if (_fnLocked) fnConsumed = true;
       } else {
+        if (fn && _fnLocked) fnConsumed = true;
         var mappedData = terminalKeyData(token);
         if (shift) mappedData = shiftTerminalKeyData(mappedData);
         if (ctrl || alt) {
@@ -1306,31 +1388,42 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   void _sendKeyToTerminal(String key) {
+    void consumeFn() {
+      if (_fnLocked) _clearFnOneShot();
+    }
+
     if (key == 'A-') {
+      consumeFn();
       _changeTerminalFontSize(-terminalFontSizeStep);
       return;
     }
     if (key == 'A+') {
+      consumeFn();
       _changeTerminalFontSize(terminalFontSizeStep);
       return;
     }
     if (key == 'Copy') {
+      consumeFn();
       unawaited(_copyCurrentSelection());
       return;
     }
     if (key == 'Paste') {
+      consumeFn();
       unawaited(_pasteClipboardText());
       return;
     }
     if (key == 'Keyboard') {
+      consumeFn();
       _toggleTerminalSoftKeyboard();
       return;
     }
     if (key == 'Scroll') {
+      consumeFn();
       _toggleTerminalAutoScrollLock();
       return;
     }
     if (key == 'DRAWER') {
+      consumeFn();
       widget.onOpenSessions?.call();
       return;
     }
@@ -1340,11 +1433,15 @@ class _TerminalPageState extends State<TerminalPage>
     if (_fnLocked || _fnPinned) {
       final fnMapped = mapTerminalFnKey(key);
       if (fnMapped != null) {
-        final data = terminalKeyData(fnMapped);
-        _clearFnOneShot();
-        unawaited(_terminalModel.sendRawInput(data));
+        consumeFn();
+        if (fnMapped == 'DRAWER') {
+          widget.onOpenSessions?.call();
+          return;
+        }
+        unawaited(_terminalModel.sendRawInput(terminalKeyData(fnMapped)));
         return;
       }
+      consumeFn();
     }
 
     _terminalModel.sendVirtualKey(terminalKeyData(key));

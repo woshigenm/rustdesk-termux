@@ -74,6 +74,13 @@ class TerminalModel with ChangeNotifier {
   /// Callback to clear Shift lock after a key is pressed (one-shot mode).
   void Function()? clearShiftLock;
 
+  /// Maps a single keyboard character through the virtual Fn layer, returning
+  /// the raw terminal payload when a mapping applies.
+  String? Function(String data)? mapFnInput;
+
+  /// Clears the one-shot Fn lock after a mapped key was consumed.
+  void Function()? clearFnLock;
+
   final _inputBuffer = <String>[];
 
   // Buffer for output data received before terminal view has valid dimensions.
@@ -108,6 +115,12 @@ class TerminalModel with ChangeNotifier {
     // xterm can complete asynchronous input after the Flutter page has gone
     // away. Stop before reading or clearing widget-owned modifier state.
     if (_disposed) return;
+
+    final fnMapped = mapFnInput?.call(data);
+    if (fnMapped != null) {
+      clearFnLock?.call();
+      return _sendInputPayload(fnMapped);
+    }
 
     // Soft keyboards (notably iOS) emit '\n' when Enter is pressed, while a
     // real keyboard's Enter sends '\r'. Some Android keyboards also emit '\n'.
@@ -665,6 +678,8 @@ class TerminalModel with ChangeNotifier {
     clearAltLock = null;
     isShiftLocked = null;
     clearShiftLock = null;
+    mapFnInput = null;
+    clearFnLock = null;
     onResizeExternal = null;
     onClosed = null;
     onPersistentSessions = null;
