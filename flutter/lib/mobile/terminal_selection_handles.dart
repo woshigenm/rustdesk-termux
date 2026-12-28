@@ -1,0 +1,343 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:xterm/xterm.dart';
+// ignore: implementation_imports
+import 'package:xterm/src/ui/render.dart';
+
+/// Termux-style draggable text selection handles for the terminal view.
+///
+/// The overlay is placed above the terminal view; only the two handle widgets
+/// participate in hit testing, so taps/long-presses elsewhere reach xterm.
+class TerminalSelectionHandles extends StatefulWidget {
+  const TerminalSelectionHandles({
+    super.key,
+    required this.terminal,
+    required this.controller,
+    required this.viewKey,
+    this.color = Colors.blue,
+    this.handleSize = 40,
+  });
+
+  final Terminal terminal;
+  final TerminalController controller;
+  final GlobalKey<TerminalViewState> viewKey;
+  final Color color;
+  final double handleSize;
+
+  @override
+  State<TerminalSelectionHandles> createState() =>
+      _TerminalSelectionHandlesState();
+}
+
+class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
+  static const _autoScrollInterval = Duration(milliseconds: 50);
+
+  final _rootKey = GlobalKey();
+  ScrollController? _scrollController;
+  bool? _draggingStart;
+  CellOffset? _dragFixedCell;
+  Offset? _dragGrabOffset;
+  Offset? _lastDragGlobal;
+  int _autoScrollDirection = 0;
+  Timer? _autoScrollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onChanged);
+    widget.terminal.addListener(_onChanged);
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _syncScrollController());
+  }
+
+  @override
+  void didUpdateWidget(TerminalSelectionHandles oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onChanged);
+      widget.controller.addListener(_onChanged);
+    }
+    if (!identical(oldWidget.terminal, widget.terminal)) {
+      oldWidget.terminal.removeListener(_onChanged);
+      widget.terminal.addListener(_onChanged);
+    }
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _syncScrollController());
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onChanged);
+    widget.terminal.removeListener(_onChanged);
+    _scrollController?.removeListener(_onChanged);
+    _stopAutoScroll();
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncScrollController() {
+    if (!mounted) return;
+    final controller = widget.viewKey.currentState?.widget.scrollController;
+    if (identical(controller, _scrollController)) return;
+    _scrollController?.removeListener(_onChanged);
+    _scrollController = controller;
+    _scrollController?.addListener(_onChanged);
+  }
+
+  RenderTerminal? _renderTerminal() {
+    final state = widget.viewKey.currentState;
+    if (state == null) return null;
+    try {
+      final renderTerminal = state.renderTerminal;
+      return renderTerminal.hasSize ? renderTerminal : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  RenderBox? _rootBox() {
+    final box = _rootKey.currentContext?.findRenderObject();
+    return box is RenderBox && box.hasSize ? box : null;
+  }
+
+  Offset _cellBottomAnchor(
+    RenderTerminal renderTerminal,
+    RenderBox rootBox,
+    CellOffset cell,
+  ) {
+    final localInTerminal = renderTerminal.getOffset(cell);
+    final global = renderTerminal.localToGlobal(localInTerminal);
+    final local = rootBox.globalToLocal(global);
+    return Offset(local.dx, local.dy + renderTerminal.lineHeight);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.expand(
+      key: _rootKey,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final selection = widget.controller.selection;
+          if (selection == null) return const SizedBox.shrink();
+          final renderTerminal = _renderTerminal();
+          final rootBox = _rootBox();
+          if (renderTerminal == null || rootBox == null) {
+            return const SizedBox.shrink();
+          }
+          final range = selection.normalized;
+          final begin = _cellBottomAnchor(renderTerminal, rootBox, range.begin);
+          final end = _cellBottomAnchor(renderTerminal, rootBox, range.end);
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              _buildHandle(
+                  isStart: true, anchor: begin, bounds: constraints.biggest),
+              _buildHandle(
+                  isStart: false, anchor: end, bounds: constraints.biggest),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildHandle({
+    required bool isStart,
+    required Offset anchor,
+    required Size bounds,
+  }) {
+    final size = widget.handleSize;
+    final maxLeft = math.max(0.0, bounds.width - size);
+    final maxTop = math.max(0.0, bounds.height - size);
+    final left = (anchor.dx - size / 2).clamp(0.0, maxLeft).toDouble();
+    final top = (anchor.dy - 6).clamp(0.0, maxTop).toDouble();
+    return Positioned(
+      left: left,
+      top: top,
+      width: size,
+      height: size,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (details) => _startDrag(isStart, details.globalPosition),
+        onPanUpdate: (details) => _updateDrag(details.globalPosition),
+        onPanEnd: (_) => _endDrag(),
+        onPanCancel: _endDrag,
+        child: CustomPaint(
+          painter: _SelectionHandlePainter(
+            color: widget.color,
+            isStart: isStart,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _startDrag(bool isStart, Offset globalPosition) {
+    final selection = widget.controller.selection;
+    final renderTerminal = _renderTerminal();
+    final rootBox = _rootBox();
+    if (selection == null || renderTerminal == null || rootBox == null) return;
+    final range = selection.normalized;
+    _draggingStart = isStart;
+    _dragFixedCell = isStart ? range.end : range.begin;
+    _lastDragGlobal = globalPosition;
+    final anchor = _cellBottomAnchor(
+      renderTerminal,
+      rootBox,
+      isStart ? range.begin : range.end,
+    );
+    final globalAnchor = rootBox.localToGlobal(anchor);
+    _dragGrabOffset = globalPosition - globalAnchor;
+    _updateDrag(globalPosition);
+  }
+
+  void _updateDrag(Offset globalPosition) {
+    final draggingStart = _draggingStart;
+    final fixedCell = _dragFixedCell;
+    final grabOffset = _dragGrabOffset;
+    if (draggingStart == null || fixedCell == null || grabOffset == null) {
+      return;
+    }
+    _lastDragGlobal = globalPosition;
+    final renderTerminal = _renderTerminal();
+    if (renderTerminal == null) return;
+
+    final anchorGlobal = globalPosition - grabOffset;
+    final local = renderTerminal.globalToLocal(anchorGlobal);
+    final renderHeight = renderTerminal.size.height;
+    final direction = local.dy < 0 ? -1 : (local.dy >= renderHeight ? 1 : 0);
+    _setAutoScroll(direction);
+
+    final cellWidth = renderTerminal.cellSize.width;
+    final cellHeight = renderTerminal.lineHeight;
+    // Start handles are anchored to the left edge of the first cell, while end
+    // handles sit on the right edge of the last selected cell. Map the end
+    // handle with a tiny left offset so grabbing it does not select one extra
+    // character before the user moves.
+    final adjusted = Offset(
+      draggingStart ? local.dx + cellWidth / 2 : local.dx - 1,
+      local.dy - math.max(1.0, cellHeight * 0.05),
+    );
+    var cell = renderTerminal.getCellOffset(adjusted);
+    final buffer = widget.terminal.buffer;
+    final width = math.max(1, widget.terminal.viewWidth);
+    final maxY = math.max(0, buffer.lines.length - 1);
+    cell = CellOffset(
+      cell.x.clamp(0, math.max(0, width - 1)),
+      cell.y.clamp(0, maxY),
+    );
+
+    final CellOffset begin;
+    final CellOffset end;
+    if (draggingStart) {
+      // The fixed end boundary is exclusive; keep at least one cell selected.
+      end = fixedCell;
+      final endLinear = fixedCell.y * width + fixedCell.x;
+      var beginLinear = cell.y * width + cell.x;
+      if (beginLinear >= endLinear) {
+        beginLinear = math.max(0, endLinear - 1);
+      }
+      begin = CellOffset(beginLinear % width, beginLinear ~/ width);
+    } else {
+      // End handles select the cell under the finger, so use x + 1 as the
+      // exclusive boundary just like xterm's selectCharacters.
+      begin = fixedCell;
+      final beginLinear = fixedCell.y * width + fixedCell.x;
+      var endCell = CellOffset(cell.x + 1, cell.y);
+      if (cell.y * width + cell.x + 1 <= beginLinear) {
+        endCell = CellOffset(fixedCell.x + 1, fixedCell.y);
+      }
+      end = endCell;
+    }
+    widget.controller.setSelection(
+      buffer.createAnchorFromOffset(begin),
+      buffer.createAnchorFromOffset(end),
+    );
+  }
+
+  void _endDrag() {
+    _stopAutoScroll();
+    _draggingStart = null;
+    _dragFixedCell = null;
+    _dragGrabOffset = null;
+    _lastDragGlobal = null;
+    if (mounted) setState(() {});
+  }
+
+  void _setAutoScroll(int direction) {
+    if (direction == _autoScrollDirection) return;
+    _autoScrollTimer?.cancel();
+    _autoScrollDirection = direction;
+    if (direction == 0) return;
+    _autoScrollTimer =
+        Timer.periodic(_autoScrollInterval, (_) => _autoScrollTick());
+  }
+
+  void _autoScrollTick() {
+    final globalPosition = _lastDragGlobal;
+    if (globalPosition == null) return;
+    final scrollController = _scrollController ??
+        widget.viewKey.currentState?.widget.scrollController;
+    final renderTerminal = _renderTerminal();
+    if (scrollController == null ||
+        !scrollController.hasClients ||
+        renderTerminal == null) {
+      return;
+    }
+    final position = scrollController.position;
+    final delta = renderTerminal.lineHeight * _autoScrollDirection;
+    final target = (position.pixels + delta)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    if (target == position.pixels) {
+      _setAutoScroll(0);
+      return;
+    }
+    position.jumpTo(target);
+    _updateDrag(globalPosition);
+  }
+
+  void _stopAutoScroll() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    _autoScrollDirection = 0;
+  }
+}
+
+class _SelectionHandlePainter extends CustomPainter {
+  const _SelectionHandlePainter({required this.color, required this.isStart});
+
+  final Color color;
+  final bool isStart;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final circleY = size.height - 13;
+    final stemStart = 6.0;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(cx, stemStart), Offset(cx, circleY), stroke);
+    canvas.drawCircle(Offset(cx, circleY), 7, Paint()..color = color);
+    canvas.drawCircle(
+      Offset(cx, circleY),
+      7,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SelectionHandlePainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.isStart != isStart;
+}

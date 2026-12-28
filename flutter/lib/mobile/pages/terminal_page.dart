@@ -17,6 +17,7 @@ import 'package:flutter_hbb/mobile/terminal_extra_keys.dart';
 import 'package:flutter_hbb/mobile/terminal_extra_key_button.dart';
 import 'package:flutter_hbb/mobile/terminal_keyboard_utils.dart';
 import 'package:flutter_hbb/mobile/terminal_pinch_zoom.dart';
+import 'package:flutter_hbb/mobile/terminal_selection_handles.dart';
 import 'package:flutter_hbb/mobile/terminal_selection_toolbar.dart';
 import 'package:flutter_hbb/web/dummy.dart'
     if (dart.library.html) 'package:flutter_hbb/web/terminal_font.dart';
@@ -38,6 +39,7 @@ Widget _buildTerminalViewForPlatform({
   required Map<ShortcutActivator, Intent>? shortcuts,
   required FocusOnKeyEventCallback onKeyEvent,
   required void Function(TapDownDetails, CellOffset) onSecondaryTapDown,
+  required GlobalKey<TerminalViewState> viewKey,
 }) {
   if (reportMouseInput || reportTouchInput) {
     return TerminalMouseInteraction(
@@ -52,10 +54,12 @@ Widget _buildTerminalViewForPlatform({
       backgroundOpacity: _terminalBackgroundOpacity,
       padding: padding,
       onSecondaryTapDown: onSecondaryTapDown,
+      viewKey: viewKey,
     );
   }
   return TerminalView(
     terminal,
+    key: viewKey,
     controller: controller,
     autofocus: true,
     textStyle: textStyle,
@@ -110,8 +114,6 @@ class _TerminalPageState extends State<TerminalPage>
   double? _cellHeight;
   double _sysKeyboardHeight = 0;
   Timer? _keyboardDebounce;
-  final GlobalKey _keyboardKey = GlobalKey();
-  double _keyboardHeight = 0;
   late bool _showTerminalExtraKeys;
   // Ctrl lock state for virtual keyboard: active key presses are mapped to control codes
   bool _ctrlLocked = false;
@@ -127,11 +129,10 @@ class _TerminalPageState extends State<TerminalPage>
   bool _terminalVolumeKeysEnabled = false;
   bool _terminalBellEnabled = true;
   late double _terminalFontSize;
-  List<List<TerminalExtraKeySpec>>? _customExtraKeyRows;
+  late List<List<TerminalExtraKeySpec>> _extraKeyRows;
+  final _terminalViewKey = GlobalKey<TerminalViewState>();
   final _wakelockKey = UniqueKey();
   final _bellThrottle = TerminalBellThrottle();
-  // Row3 expand/collapse state for compact keyboard layout
-  bool _row3Expanded = false;
   // For iOS edge swipe gesture
   double _swipeStartX = 0;
   double _swipeCurrentX = 0;
@@ -205,11 +206,12 @@ class _TerminalPageState extends State<TerminalPage>
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
     _terminalBellEnabled =
         mainGetLocalBoolOptionSync(kOptionEnableTerminalBell);
+    _extraKeyRows = defaultTerminalExtraKeyRows();
     final extraKeysOption =
         bind.mainGetLocalOption(key: kOptionTerminalExtraKeys);
     if (extraKeysOption.isNotEmpty) {
       try {
-        _customExtraKeyRows = TerminalExtraKeysConfig.parse(extraKeysOption);
+        _extraKeyRows = TerminalExtraKeysConfig.parse(extraKeysOption);
       } catch (error) {
         debugPrint('[TerminalPage] Invalid terminal extra keys: $error');
       }
@@ -245,18 +247,10 @@ class _TerminalPageState extends State<TerminalPage>
     _terminalModel.clearShiftLock = () {
       if (_shiftLocked) setState(() => _shiftLocked = false);
     };
-    // Load Row3 expand/collapse state from persistent storage. The raw option
-    // read keeps Row3 collapsed when no value has been saved yet.
-    _row3Expanded =
-        bind.mainGetLocalOption(key: kOptionShowTerminalCtrlKeys) == 'Y';
     // Initialize terminal connection
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ffi.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
-
-      if (_showTerminalExtraKeys) {
-        _updateKeyboardHeight();
-      }
     });
     _ffi.ffiModel.updateEventListener(_ffi.sessionId, widget.id);
   }
@@ -450,7 +444,6 @@ class _TerminalPageState extends State<TerminalPage>
   void _changeTerminalFontSize(double delta) {
     final next = clampTerminalFontSize(_terminalFontSize + delta);
     if (next == _terminalFontSize) return;
-    HapticFeedback.selectionClick();
     setState(() => _terminalFontSize = next);
     unawaited(bind.mainSetLocalOption(
       key: kOptionTerminalFontSize,
@@ -511,22 +504,27 @@ class _TerminalPageState extends State<TerminalPage>
     });
   }
 
-  void _updateKeyboardHeight() {
-    if (_keyboardKey.currentContext != null) {
-      final renderBox = _keyboardKey.currentContext!.findRenderObject() as RenderBox;
-      _keyboardHeight = renderBox.size.height;
-    }
-  }
+  double get _extraKeysBarHeight => _extraKeyRows.fold(
+        0.0,
+        (height, row) => height + terminalKeyboardKeyHeight + 1,
+      );
 
   EdgeInsets _calculatePadding(double heightPx) {
     if (_cellHeight == null) {
       return const EdgeInsets.symmetric(horizontal: 5.0, vertical: 2.0);
     }
-    final realHeight = heightPx - _sysKeyboardHeight - _keyboardHeight;
+    final extraKeysHeight = _showTerminalExtraKeys && _sysKeyboardHeight > 0
+        ? _extraKeysBarHeight
+        : 0.0;
+    final realHeight = heightPx - _sysKeyboardHeight - extraKeysHeight;
     final rows = (realHeight / _cellHeight!).floor();
     final extraSpace = realHeight - rows * _cellHeight!;
     final topBottom = max(0.0, extraSpace / 2.0);
-    return EdgeInsets.only(left: 5.0, right: 5.0, top: topBottom, bottom: topBottom + _sysKeyboardHeight + _keyboardHeight);
+    return EdgeInsets.only(
+        left: 5.0,
+        right: 5.0,
+        top: topBottom,
+        bottom: topBottom + _sysKeyboardHeight + extraKeysHeight);
   }
 
   /// Pastes clipboard text through TerminalModel so keyboard-only modifiers and
@@ -601,7 +599,8 @@ class _TerminalPageState extends State<TerminalPage>
 
   Widget buildBody() {
     final scaffold = Scaffold(
-      resizeToAvoidBottomInset: false, // Disable automatic layout adjustment; manually control UI updates to prevent flickering when the keyboard shows/hides
+      resizeToAvoidBottomInset:
+          false, // Disable automatic layout adjustment; manually control UI updates to prevent flickering when the keyboard shows/hides
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         children: [
@@ -632,15 +631,18 @@ class _TerminalPageState extends State<TerminalPage>
                     ),
                     padding: _calculatePadding(heightPx),
                     onSecondaryTapDown: (details, offset) async {
-                      final selection = _terminalModel.terminalController.selection;
+                      final selection =
+                          _terminalModel.terminalController.selection;
                       if (selection != null) {
-                        final text = _terminalModel.terminal.buffer.getText(selection);
+                        final text =
+                            _terminalModel.terminal.buffer.getText(selection);
                         _terminalModel.terminalController.clearSelection();
                         await Clipboard.setData(ClipboardData(text: text));
                       } else {
                         await _pasteClipboardText();
                       }
                     },
+                    viewKey: _terminalViewKey,
                   );
                   if (!isMobile) return terminalView;
                   return TerminalPinchZoom(
@@ -651,12 +653,18 @@ class _TerminalPageState extends State<TerminalPage>
               ),
             ),
           ),
-          if (_showTerminalExtraKeys) _buildFloatingKeyboard(),
-          if (isAndroid)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
+          if (isMobile)
+            Positioned.fill(
+              child: TerminalSelectionHandles(
+                terminal: _terminalModel.terminal,
+                controller: _terminalModel.terminalController,
+                viewKey: _terminalViewKey,
+              ),
+            ),
+          if (_showTerminalExtraKeys && _sysKeyboardHeight > 0)
+            _buildFloatingKeyboard(),
+          if (isMobile)
+            Positioned.fill(
               child: TerminalSelectionToolbar(
                 terminal: _terminalModel.terminal,
                 controller: _terminalModel.terminalController,
@@ -665,6 +673,7 @@ class _TerminalPageState extends State<TerminalPage>
                 copyTooltip: translate('Copy to clipboard'),
                 pasteTooltip: translate('Paste'),
                 closeTooltip: translate('Close'),
+                viewKey: _terminalViewKey,
               ),
             ),
           // iOS-style circular close button in top-right corner
@@ -687,7 +696,9 @@ class _TerminalPageState extends State<TerminalPage>
           return RawGestureDetector(
             behavior: HitTestBehavior.translucent,
             gestures: <Type, GestureRecognizerFactory>{
-              HorizontalDragGestureRecognizer: GestureRecognizerFactoryWithHandlers<HorizontalDragGestureRecognizer>(
+              HorizontalDragGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                      HorizontalDragGestureRecognizer>(
                 () => HorizontalDragGestureRecognizer(
                   debugOwner: this,
                   // Only respond to touch input, exclude mouse/trackpad
@@ -705,7 +716,8 @@ class _TerminalPageState extends State<TerminalPage>
                     }
                     ..onEnd = (details) {
                       // Check if swipe started from left edge and moved right
-                      if (_swipeStartX < edgeThreshold && (_swipeCurrentX - _swipeStartX) > swipeThreshold) {
+                      if (_swipeStartX < edgeThreshold &&
+                          (_swipeCurrentX - _swipeStartX) > swipeThreshold) {
                         clientClose(sessionId, _ffi);
                       }
                       _swipeStartX = 0;
@@ -772,75 +784,40 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   Widget _buildFloatingKeyboard() {
-    return AnimatedPositioned(
-      duration: const Duration(milliseconds: 200),
+    return Positioned(
       left: 0,
       right: 0,
       bottom: _sysKeyboardHeight,
       child: Container(
-        key: _keyboardKey,
         color: Theme.of(context).scaffoldBackgroundColor,
         padding: EdgeInsets.zero,
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: _customExtraKeyRows != null
-              ? _buildCustomExtraKeyRows()
-              : [
-                  // Row 1 follows the latest reviewed PR layout.
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children:
-                        _buildKeyboardKeyButtons(terminalKeyboardRow1Keys),
-                  ),
-                  // Row 2 ends with the full-width Row3 collapse/expand toggle.
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      ..._buildKeyboardKeyButtons(terminalKeyboardRow2Keys),
-                      const SizedBox(width: terminalKeyboardKeySpacing),
-                      _buildCollapseButton(),
-                    ],
-                  ),
-                  // Tool row: Termux-style zoom, copy and paste shortcuts.
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children:
-                        _buildKeyboardKeyButtons(terminalKeyboardRow4Keys),
-                  ),
-                  // Row 3 restores paging keys and trailing alignment placeholders.
-                  if (_row3Expanded)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        ..._buildKeyboardKeyButtons(terminalKeyboardRow3Keys),
-                        for (var i = 0;
-                            i < terminalKeyboardRow3TrailingPlaceholderCount;
-                            i++) ...[
-                          const SizedBox(width: terminalKeyboardKeySpacing),
-                          const SizedBox(width: terminalKeyboardKeyWidth),
-                        ],
-                      ],
-                    ),
-                ],
+          children: _buildExtraKeyRows(),
         ),
       ),
     );
   }
 
-  List<Widget> _buildCustomExtraKeyRows() {
+  List<Widget> _buildExtraKeyRows() {
+    final columns = _extraKeyRows.fold<int>(
+      0,
+      (maxColumns, row) => max(maxColumns, row.length),
+    );
+    if (columns == 0) return const [SizedBox.shrink()];
     return [
-      for (final row in _customExtraKeyRows!)
-        FittedBox(
-          fit: BoxFit.scaleDown,
+      for (final row in _extraKeyRows)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 1),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              for (var i = 0; i < row.length; i++) ...[
-                _buildExtraKeySpecButton(row[i]),
-                if (i < row.length - 1)
-                  const SizedBox(width: terminalKeyboardKeySpacing),
+              for (var i = 0; i < columns; i++) ...[
+                Expanded(
+                  child: i < row.length
+                      ? _buildExtraKeySpecButton(row[i])
+                      : const SizedBox(height: terminalKeyboardKeyHeight),
+                ),
+                if (i < columns - 1) const SizedBox(width: 1),
               ],
             ],
           ),
@@ -851,20 +828,24 @@ class _TerminalPageState extends State<TerminalPage>
   Widget _buildExtraKeySpecButton(TerminalExtraKeySpec spec) {
     if (spec.isSpecial) {
       return switch (spec.key) {
-        'Ctrl' => _buildCtrlKeyButton(),
-        'Alt' => _buildAltKeyButton(),
-        'Shift' => _buildShiftKeyButton(),
-        _ => _buildAltKeyButton(),
+        'Ctrl' => _buildCtrlKeyButton(label: spec.display),
+        'Alt' => _buildAltKeyButton(label: spec.display),
+        'Shift' => _buildShiftKeyButton(label: spec.display),
+        _ => _buildAltKeyButton(label: spec.display),
       };
     }
     final display = _localizedExtraKeyDisplay(spec);
     final popup = spec.popup;
+    final isZoom = spec.key == 'A-' || spec.key == 'A+';
     return TerminalExtraKeyButton(
       label: display,
       repeat: spec.isRepetitive,
       popupLabel: popup == null ? null : _localizedExtraKeyDisplay(popup),
       onPopupPressed: popup == null ? null : () => _executeExtraKeySpec(popup),
       onPressed: () => _executeExtraKeySpec(spec),
+      hapticFeedback: !isZoom,
+      width: double.infinity,
+      height: terminalKeyboardKeyHeight,
     );
   }
 
@@ -933,9 +914,9 @@ class _TerminalPageState extends State<TerminalPage>
       key == 'Keyboard' ||
       key == 'Scroll';
 
-  Widget _buildShiftKeyButton() {
+  Widget _buildShiftKeyButton({String label = 'Shift'}) {
     return _buildModifierToggleButton(
-      text: 'Shift',
+      text: label,
       semanticsLabel: 'Shift',
       isLocked: _shiftLocked || _shiftPinned,
       onPressed: () => setState(() {
@@ -954,9 +935,9 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   // Ctrl toggle button with highlighted locked state
-  Widget _buildCtrlKeyButton() {
+  Widget _buildCtrlKeyButton({String label = 'Ctrl'}) {
     return _buildModifierToggleButton(
-      text: 'Ctrl',
+      text: label,
       semanticsLabel: 'Ctrl',
       isLocked: _ctrlLocked || _ctrlPinned || _volumeCtrlDown,
       onPressed: () => setState(() {
@@ -975,9 +956,9 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   // Alt toggle button with highlighted locked state
-  Widget _buildAltKeyButton() {
+  Widget _buildAltKeyButton({String label = 'Alt'}) {
     return _buildModifierToggleButton(
-      text: 'Alt',
+      text: label,
       semanticsLabel: 'Alt',
       isLocked: _altLocked || _altPinned || _volumeAltDown,
       onPressed: () => setState(() {
@@ -993,68 +974,6 @@ class _TerminalPageState extends State<TerminalPage>
         _altLocked = false;
       }),
     );
-  }
-
-  // Collapse/expand toggle button for Row3
-  void _toggleRow3Expanded() {
-    final willExpand = !_row3Expanded;
-    final shouldClearModifiers = shouldClearTerminalModifiersWhenRow3Collapses(
-      wasExpanded: _row3Expanded,
-      willExpand: willExpand,
-      ctrlLocked: _ctrlLocked || _ctrlPinned,
-      altLocked: _altLocked || _altPinned,
-    );
-    setState(() {
-      _row3Expanded = willExpand;
-      if (shouldClearModifiers) {
-        _ctrlLocked = false;
-        _altLocked = false;
-        _shiftLocked = false;
-        _ctrlPinned = false;
-        _altPinned = false;
-        _shiftPinned = false;
-      }
-    });
-    mainSetLocalBoolOption(kOptionShowTerminalCtrlKeys, willExpand);
-
-    // The floating keyboard height changes after Row3 is inserted/removed.
-    // Re-measure on the next frame so terminal padding uses the new height.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_showTerminalExtraKeys) return;
-      setState(() {
-        _updateKeyboardHeight();
-      });
-    });
-  }
-
-  Widget _buildCollapseButton() {
-    return Semantics(
-      label: translate('Show terminal extra keys'),
-      toggled: _row3Expanded,
-      child: ElevatedButton(
-        onPressed: _toggleRow3Expanded,
-        child: Text(_row3Expanded ? '∧' : '∨'),
-        style: ElevatedButton.styleFrom(
-          minimumSize: const Size(terminalKeyboardKeyWidth, 32),
-          padding: EdgeInsets.zero,
-          textStyle: const TextStyle(fontSize: 12),
-          backgroundColor:
-              Theme.of(context).colorScheme.surfaceContainerHighest,
-          foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
-      ),
-    );
-  }
-
-  /// Builds a fixed-width key sequence with the reviewed 2dp spacing.
-  List<Widget> _buildKeyboardKeyButtons(List<String> labels) {
-    return [
-      for (var i = 0; i < labels.length; i++) ...[
-        _buildKeyButton(labels[i]),
-        if (i < labels.length - 1)
-          const SizedBox(width: terminalKeyboardKeySpacing),
-      ],
-    ];
   }
 
   /// Build a modifier toggle button (Ctrl/Alt) with one-shot behavior.
@@ -1076,7 +995,8 @@ class _TerminalPageState extends State<TerminalPage>
         onLongPress: onLongPress,
         child: Text(text),
         style: ElevatedButton.styleFrom(
-          minimumSize: const Size(terminalKeyboardKeyWidth, 32),
+          minimumSize:
+              const Size(terminalKeyboardKeyWidth, terminalKeyboardKeyHeight),
           padding: EdgeInsets.zero,
           textStyle: const TextStyle(fontSize: 12),
           backgroundColor: isLocked
@@ -1087,22 +1007,6 @@ class _TerminalPageState extends State<TerminalPage>
               : Theme.of(context).colorScheme.onSurfaceVariant,
         ),
       ),
-    );
-  }
-
-  Widget _buildKeyButton(String label) {
-    if (label == 'Ctrl') return _buildCtrlKeyButton();
-    if (label == 'Alt') return _buildAltKeyButton();
-
-    final displayLabel = switch (label) {
-      'Copy' => translate('Copy'),
-      'Paste' => translate('Paste'),
-      _ => label,
-    };
-    return TerminalExtraKeyButton(
-      label: displayLabel,
-      repeat: isTerminalRepetitiveKey(label),
-      onPressed: () => _sendKeyToTerminal(label),
     );
   }
 

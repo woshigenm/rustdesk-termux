@@ -189,6 +189,32 @@ class TerminalExtraKeysConfig {
   }
 }
 
+const termuxDefaultExtraKeysJson = '''
+[
+  [
+    {"key": "ESC", "display": "ESC"},
+    "/",
+    {"key": "-", "display": "-", "popup": "|"},
+    {"key": "HOME", "display": "HOME"},
+    "UP",
+    {"key": "END", "display": "END"},
+    {"key": "PGUP", "display": "PGUP"}
+  ],
+  [
+    {"key": "TAB", "display": "TAB"},
+    {"key": "CTRL", "display": "CTRL"},
+    {"key": "ALT", "display": "ALT"},
+    "LEFT",
+    "DOWN",
+    "RIGHT",
+    {"key": "PGDN", "display": "PGDN"}
+  ]
+]
+''';
+
+List<List<TerminalExtraKeySpec>> defaultTerminalExtraKeyRows() =>
+    TerminalExtraKeysConfig.parse(termuxDefaultExtraKeysJson);
+
 @visibleForTesting
 List<List<TerminalExtraKeySpec>> parseTerminalExtraKeysConfig(String source) =>
     TerminalExtraKeysConfig.parse(source);

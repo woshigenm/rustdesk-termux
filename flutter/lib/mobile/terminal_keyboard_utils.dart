@@ -4,12 +4,13 @@ import 'package:flutter/services.dart';
 ///
 /// Keeping the key order outside the widget makes the intended layout explicit
 /// and prevents behavior fixes from silently moving keys between rows.
-const terminalKeyboardRow1Keys = ['Esc', '/', '|', 'Home', '↑', 'End', r'\'];
-const terminalKeyboardRow2Keys = ['Tab', 'Ctrl+C', '~', '←', '↓', '→'];
+const terminalKeyboardRow1Keys = ['Esc', '/', '-', 'Home', '↑', 'End', 'PgUp'];
+const terminalKeyboardRow2Keys = ['Tab', 'Ctrl', 'Alt', '←', '↓', '→', 'PgDn'];
 const terminalKeyboardRow3Keys = ['Ctrl', 'Alt', '-', 'PgUp', 'PgDn'];
 const terminalKeyboardRow4Keys = ['A-', 'A+', 'Copy', 'Paste'];
 
 const terminalKeyboardKeyWidth = 48.0;
+const terminalKeyboardKeyHeight = 36.0;
 const terminalKeyboardKeySpacing = 2.0;
 
 /// Empty 48dp slots keep expanded Row3 aligned with the two rows above it.

@@ -29,6 +29,7 @@ class TerminalMouseInteraction extends StatefulWidget {
     this.backgroundOpacity = 1,
     this.padding,
     this.onSecondaryTapDown,
+    this.viewKey,
   });
 
   final Terminal terminal;
@@ -43,6 +44,7 @@ class TerminalMouseInteraction extends StatefulWidget {
   final double backgroundOpacity;
   final EdgeInsets? padding;
   final void Function(TapDownDetails, CellOffset)? onSecondaryTapDown;
+  final GlobalKey<TerminalViewState>? viewKey;
 
   @override
   State<TerminalMouseInteraction> createState() =>
@@ -55,8 +57,9 @@ class _TerminalMouseInteractionState extends State<TerminalMouseInteraction> {
   static const _scrollUp = -1;
   static const _scrollDown = 1;
 
-  final _terminalViewKey = GlobalKey<TerminalViewState>();
-  late final _scrollController = TerminalScrollController(() => widget.terminal);
+  late final GlobalKey<TerminalViewState> _terminalViewKey;
+  late final _scrollController =
+      TerminalScrollController(() => widget.terminal);
   final _mouseDrag = TerminalMouseDragReporter();
   late final WheelButtonFixMouseHandler _mouseHandler;
   TerminalMouseHandler? _previousMouseHandler;
@@ -78,6 +81,7 @@ class _TerminalMouseInteractionState extends State<TerminalMouseInteraction> {
   @override
   void initState() {
     super.initState();
+    _terminalViewKey = widget.viewKey ?? GlobalKey<TerminalViewState>();
     _mouseHandler = WheelButtonFixMouseHandler(
       positionProvider: _cellAtPointer,
       suppressLeftButton: kIsWeb ? _consumeXtermLeftButtonSuppression : null,

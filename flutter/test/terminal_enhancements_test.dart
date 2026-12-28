@@ -9,6 +9,8 @@ import 'package:flutter_hbb/mobile/terminal_selection_toolbar.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xterm/xterm.dart';
+// ignore: implementation_imports
+import 'package:xterm/src/ui/render.dart';
 
 void main() {
   group('terminal volume key events', () {
@@ -238,6 +240,41 @@ void main() {
     expect(rows[2][1].display, 'Bksp');
   });
 
+  test('provides the default Termux extra-keys matrix', () {
+    final rows = defaultTerminalExtraKeyRows();
+
+    expect(rows, hasLength(2));
+    expect(rows[0], hasLength(7));
+    expect(rows[1], hasLength(7));
+
+    expect(
+      rows[0].map((spec) => spec.key).toList(),
+      ['Esc', '/', '-', 'Home', '↑', 'End', 'PgUp'],
+    );
+    expect(
+      rows[1].map((spec) => spec.key).toList(),
+      ['Tab', 'Ctrl', 'Alt', '←', '↓', '→', 'PgDn'],
+    );
+    expect(
+      rows[0].map((spec) => spec.display).toList(),
+      ['ESC', '/', '-', 'HOME', '↑', 'END', 'PGUP'],
+    );
+    expect(
+      rows[1].map((spec) => spec.display).toList(),
+      ['TAB', 'CTRL', 'ALT', '←', '↓', '→', 'PGDN'],
+    );
+
+    final dash = rows[0][2];
+    expect(dash.popup, isNotNull);
+    expect(dash.popup!.key, '|');
+    expect(dash.popup!.display, '|');
+
+    expect(rows[1][1].key, 'Ctrl');
+    expect(rows[1][1].isSpecial, isTrue);
+    expect(rows[1][2].key, 'Alt');
+    expect(rows[1][2].isSpecial, isTrue);
+  });
+
   test('maps extra-key tokens to terminal payloads and macro modifiers', () {
     expect(terminalKeyData('↑'), '\x1B[A');
     expect(terminalKeyData('Bksp'), '\x7F');
@@ -342,6 +379,48 @@ void main() {
     await gesture.up();
     await tester.pump(terminalExtraKeyRepeatInterval * 3);
     expect(sent, 3);
+  });
+
+  testWidgets('terminal long press and drag select whitespace and characters',
+      (tester) async {
+    final terminal = Terminal();
+    final controller = TerminalController();
+    addTearDown(controller.dispose);
+    terminal.write('ab cd');
+    final viewKey = GlobalKey<TerminalViewState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TerminalView(
+            terminal,
+            key: viewKey,
+            controller: controller,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final renderTerminal = viewKey.currentState!.renderTerminal;
+
+    // Long pressing on whitespace must select that cell instead of the
+    // previous word.
+    renderTerminal.selectWord(
+      renderTerminal.getOffset(const CellOffset(2, 0)),
+    );
+    expect(
+      terminal.buffer.getText(controller.selection),
+      ' ',
+    );
+
+    // Dragging from the initial word grows the selection by characters.
+    renderTerminal.selectWordTo(
+      renderTerminal.getOffset(const CellOffset(0, 0)),
+      renderTerminal.getOffset(const CellOffset(4, 0)),
+    );
+    expect(
+      terminal.buffer.getText(controller.selection),
+      'ab cd',
+    );
   });
 
   testWidgets('selection toolbar copies, pastes, and dismisses',

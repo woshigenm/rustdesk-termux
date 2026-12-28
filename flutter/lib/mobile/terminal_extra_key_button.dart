@@ -14,6 +14,9 @@ class TerminalExtraKeyButton extends StatefulWidget {
     this.repeat = false,
     this.popupLabel,
     this.onPopupPressed,
+    this.hapticFeedback = true,
+    this.width = terminalKeyboardKeyWidth,
+    this.height = terminalKeyboardKeyHeight,
   });
 
   final String label;
@@ -21,6 +24,9 @@ class TerminalExtraKeyButton extends StatefulWidget {
   final bool repeat;
   final String? popupLabel;
   final VoidCallback? onPopupPressed;
+  final bool hapticFeedback;
+  final double width;
+  final double height;
 
   @override
   State<TerminalExtraKeyButton> createState() => _TerminalExtraKeyButtonState();
@@ -40,7 +46,7 @@ class _TerminalExtraKeyButtonState extends State<TerminalExtraKeyButton> {
   void _handlePointerDown(PointerDownEvent event) {
     if (_pointer != null) return;
     _pointer = event.pointer;
-    HapticFeedback.selectionClick();
+    if (widget.hapticFeedback) HapticFeedback.selectionClick();
     setState(() {
       _pressed = true;
       _popupActive = false;
@@ -65,7 +71,7 @@ class _TerminalExtraKeyButtonState extends State<TerminalExtraKeyButton> {
     if (active == _popupActive) return;
     _stopRepeat();
     setState(() => _popupActive = active);
-    if (active) HapticFeedback.selectionClick();
+    if (active && widget.hapticFeedback) HapticFeedback.selectionClick();
   }
 
   void _handlePointerUp(PointerUpEvent event) {
@@ -126,8 +132,8 @@ class _TerminalExtraKeyButtonState extends State<TerminalExtraKeyButton> {
         onPointerUp: _handlePointerUp,
         onPointerCancel: _handlePointerCancel,
         child: Container(
-          width: terminalKeyboardKeyWidth,
-          height: 32,
+          width: widget.width,
+          height: widget.height,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active ? Colors.blue : colorScheme.surfaceContainerHighest,

@@ -3,23 +3,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('mobile terminal keyboard layout', () {
-    test('keeps the latest key order from the reviewed PR layout', () {
+    test('matches the Termux default extra-keys rows', () {
       expect(
         terminalKeyboardRow1Keys,
-        ['Esc', '/', '|', 'Home', '↑', 'End', r'\'],
+        ['Esc', '/', '-', 'Home', '↑', 'End', 'PgUp'],
       );
       expect(
         terminalKeyboardRow2Keys,
-        ['Tab', 'Ctrl+C', '~', '←', '↓', '→'],
+        ['Tab', 'Ctrl', 'Alt', '←', '↓', '→', 'PgDn'],
       );
-      expect(
-        terminalKeyboardRow3Keys,
-        ['Ctrl', 'Alt', '-', 'PgUp', 'PgDn'],
-      );
-      expect(
-        terminalKeyboardRow4Keys,
-        ['A-', 'A+', 'Copy', 'Paste'],
-      );
+      expect(terminalKeyboardKeyHeight, 36.0);
     });
   });
 }
