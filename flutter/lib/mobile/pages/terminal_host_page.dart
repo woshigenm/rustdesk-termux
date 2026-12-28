@@ -179,6 +179,7 @@ class _MobileTerminalHostPageState extends State<MobileTerminalHostPage> {
         if (selectedIndex < 0) selectedIndex = 0;
         return Scaffold(
           key: _scaffoldKey,
+          resizeToAvoidBottomInset: false,
           drawer: TerminalSessionDrawer(
             manager: _sessionManager,
             onSelectSession: _selectFromDrawer,

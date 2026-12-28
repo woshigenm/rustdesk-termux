@@ -694,7 +694,7 @@ class _TerminalPageState extends State<TerminalPage>
     } else if (_lastImeBottomInset <= 0 ||
         bottomInset > _lastImeBottomInset + 0.5) {
       _extraKeysBarVisible = true;
-    } else if (bottomInset < _lastImeBottomInset * 0.9) {
+    } else if (bottomInset < _lastImeBottomInset * 0.7) {
       // Hide when the IME is clearly collapsing, but ignore small height
       // changes (suggestion bar, keyboard layout settling) while it is open.
       _extraKeysBarVisible = false;
