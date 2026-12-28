@@ -423,6 +423,37 @@ void main() {
     );
   });
 
+  testWidgets('selection toolbar opens a selected URL', (tester) async {
+    final terminal = Terminal();
+    final controller = TerminalController();
+    addTearDown(controller.dispose);
+    terminal.write('visit https://example.com/a now');
+    controller.setSelection(
+      terminal.buffer.createAnchorFromOffset(const CellOffset(6, 0)),
+      terminal.buffer.createAnchorFromOffset(const CellOffset(29, 0)),
+    );
+    Uri? opened;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TerminalSelectionToolbar(
+            terminal: terminal,
+            controller: controller,
+            onCopy: (_) {},
+            onPaste: () {},
+            onOpenUrl: (uri) => opened = uri,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byIcon(Icons.open_in_new), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.open_in_new));
+    expect(opened, Uri.parse('https://example.com/a'));
+  });
+
   testWidgets('selection toolbar copies, pastes, and dismisses',
       (tester) async {
     final terminal = Terminal();

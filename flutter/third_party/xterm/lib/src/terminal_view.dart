@@ -347,13 +347,12 @@ class TerminalViewState extends State<TerminalView> {
 
   void _onTapDown(_) {
     if (_controller.selection != null) {
-      _controller.clearSelection();
+      return;
+    }
+    if (!widget.hardwareKeyboardOnly) {
+      _customTextEditKey.currentState?.requestKeyboard();
     } else {
-      if (!widget.hardwareKeyboardOnly) {
-        _customTextEditKey.currentState?.requestKeyboard();
-      } else {
-        _focusNode.requestFocus();
-      }
+      _focusNode.requestFocus();
     }
   }
 

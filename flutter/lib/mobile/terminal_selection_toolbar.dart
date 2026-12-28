@@ -5,6 +5,8 @@ import 'package:xterm/xterm.dart';
 // ignore: implementation_imports
 import 'package:xterm/src/ui/render.dart';
 
+import 'terminal_url_detector.dart';
+
 /// Compact Termux-style floating action bar for the active terminal selection.
 ///
 /// It floats next to the selected text instead of occupying a full-width row at
@@ -19,6 +21,8 @@ class TerminalSelectionToolbar extends StatefulWidget {
     this.copyTooltip = 'Copy to clipboard',
     this.pasteTooltip = 'Paste',
     this.closeTooltip = 'Close',
+    this.openUrlTooltip = 'Open URL',
+    this.onOpenUrl,
     this.viewKey,
   });
 
@@ -29,6 +33,8 @@ class TerminalSelectionToolbar extends StatefulWidget {
   final String copyTooltip;
   final String pasteTooltip;
   final String closeTooltip;
+  final String openUrlTooltip;
+  final ValueChanged<Uri>? onOpenUrl;
   final GlobalKey<TerminalViewState>? viewKey;
 
   @override
@@ -39,13 +45,53 @@ class TerminalSelectionToolbar extends StatefulWidget {
 class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
   static const double _buttonExtent = 34;
   static const double _barHeight = 34;
-  static const double _barWidth = _buttonExtent * 3;
   static const double _edgePadding = 8;
   // Keep the toolbar clear of the draggable selection handles hanging below
   // the selected line when the selection is close to the top of the terminal.
-  static const double _belowHandleClearance = 32;
+  static const double _belowHandleClearance = 36;
 
   final _rootKey = GlobalKey();
+  ScrollController? _scrollController;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.terminal.addListener(_onChanged);
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _syncScrollController());
+  }
+
+  @override
+  void didUpdateWidget(TerminalSelectionToolbar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.terminal, widget.terminal)) {
+      oldWidget.terminal.removeListener(_onChanged);
+      widget.terminal.addListener(_onChanged);
+    }
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _syncScrollController());
+  }
+
+  @override
+  void dispose() {
+    widget.terminal.removeListener(_onChanged);
+    _scrollController?.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncScrollController() {
+    if (!mounted) return;
+    final controller = widget.viewKey?.currentState?.widget.scrollController;
+    if (identical(controller, _scrollController)) return;
+    _scrollController?.removeListener(_onChanged);
+    _scrollController = controller;
+    _scrollController?.addListener(_onChanged);
+    setState(() {});
+  }
 
   RenderTerminal? _renderTerminal() {
     final state = widget.viewKey?.currentState;
@@ -65,17 +111,21 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.controller,
-      builder: (context, _) {
-        final selection = widget.controller.selection;
-        if (selection == null) return const SizedBox.shrink();
-        final text = widget.terminal.buffer.getText(selection);
-        if (text.isEmpty) return const SizedBox.shrink();
+    return SizedBox.expand(
+      key: _rootKey,
+      child: AnimatedBuilder(
+        animation: widget.controller,
+        builder: (context, _) {
+          final selection = widget.controller.selection;
+          if (selection == null) return const SizedBox.shrink();
+          final text = widget.terminal.buffer.getText(selection);
+          if (text.isEmpty) return const SizedBox.shrink();
+          final urlMatch = widget.onOpenUrl == null
+              ? null
+              : findFirstTerminalUrlInSelection(text);
+          final barWidth = _buttonExtent * (urlMatch == null ? 3 : 4);
 
-        return SizedBox.expand(
-          key: _rootKey,
-          child: LayoutBuilder(
+          return LayoutBuilder(
             builder: (context, constraints) {
               final size = constraints.biggest;
               final renderTerminal = _renderTerminal();
@@ -111,9 +161,9 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
 
               final maxLeft = math.max(
                 _edgePadding,
-                size.width - _barWidth - _edgePadding,
+                size.width - barWidth - _edgePadding,
               );
-              final left = (anchorX - _barWidth / 2)
+              final left = (anchorX - barWidth / 2)
                   .clamp(_edgePadding, maxLeft)
                   .toDouble();
               var top = _edgePadding;
@@ -140,26 +190,38 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
                     top: top,
                     height: _barHeight,
                     child: Material(
+                      key: const ValueKey('terminal-selection-toolbar'),
                       elevation: 4,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(_barHeight / 2),
                       color: colorScheme.surfaceContainerHigh,
                       clipBehavior: Clip.antiAlias,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (urlMatch != null)
+                            _buildButton(
+                              id: 'open-url',
+                              icon: Icons.open_in_new,
+                              tooltip: widget.openUrlTooltip,
+                              onTap: () => widget.onOpenUrl!(urlMatch.uri),
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           _buildButton(
+                            id: 'copy',
                             icon: Icons.copy,
                             tooltip: widget.copyTooltip,
                             onTap: () => widget.onCopy(text),
                             color: colorScheme.onSurfaceVariant,
                           ),
                           _buildButton(
+                            id: 'paste',
                             icon: Icons.paste,
                             tooltip: widget.pasteTooltip,
                             onTap: widget.onPaste,
                             color: colorScheme.onSurfaceVariant,
                           ),
                           _buildButton(
+                            id: 'close',
                             icon: Icons.close,
                             tooltip: widget.closeTooltip,
                             onTap: widget.controller.clearSelection,
@@ -172,13 +234,14 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
                 ],
               );
             },
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
   Widget _buildButton({
+    required String id,
     required IconData icon,
     required String tooltip,
     required VoidCallback onTap,
@@ -187,6 +250,7 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
     return Tooltip(
       message: tooltip,
       child: InkResponse(
+        key: ValueKey('terminal-selection-toolbar-$id'),
         onTap: onTap,
         radius: _buttonExtent / 2,
         child: SizedBox(

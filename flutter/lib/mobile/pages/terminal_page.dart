@@ -19,9 +19,12 @@ import 'package:flutter_hbb/mobile/terminal_keyboard_utils.dart';
 import 'package:flutter_hbb/mobile/terminal_pinch_zoom.dart';
 import 'package:flutter_hbb/mobile/terminal_selection_handles.dart';
 import 'package:flutter_hbb/mobile/terminal_selection_toolbar.dart';
+import 'package:flutter_hbb/mobile/terminal_theme_presets.dart';
+import 'package:flutter_hbb/mobile/terminal_url_detector.dart';
 import 'package:flutter_hbb/web/dummy.dart'
     if (dart.library.html) 'package:flutter_hbb/web/terminal_font.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:xterm/xterm.dart';
 import '../../desktop/pages/terminal_connection_manager.dart';
 import '../../consts.dart';
@@ -34,6 +37,7 @@ Widget _buildTerminalViewForPlatform({
   required Terminal terminal,
   required TerminalController controller,
   required TerminalStyle textStyle,
+  required TerminalTheme theme,
   required EdgeInsets padding,
   required bool deleteDetection,
   required Map<ShortcutActivator, Intent>? shortcuts,
@@ -47,6 +51,7 @@ Widget _buildTerminalViewForPlatform({
       controller: controller,
       autofocus: true,
       textStyle: textStyle,
+      theme: theme,
       deleteDetection: deleteDetection,
       reportTouchInput: reportTouchInput,
       shortcuts: shortcuts,
@@ -63,6 +68,7 @@ Widget _buildTerminalViewForPlatform({
     controller: controller,
     autofocus: true,
     textStyle: textStyle,
+    theme: theme,
     deleteDetection: deleteDetection,
     shortcuts: shortcuts,
     onKeyEvent: onKeyEvent,
@@ -81,6 +87,15 @@ class TerminalPage extends StatefulWidget {
     this.forceRelay,
     this.connToken,
     this.loginMethod = '',
+    this.terminalId = 0,
+    this.isActive = true,
+    this.embedded = false,
+    this.manageWakelock = true,
+    this.manageVolumeKeys = true,
+    this.onSessionClosed,
+    this.onBackPressed,
+    this.onOpenSessions,
+    this.onPersistentSessions,
   }) : super(key: key);
   final String id;
   final String loginMethod;
@@ -88,7 +103,15 @@ class TerminalPage extends StatefulWidget {
   final bool? forceRelay;
   final bool? isSharedPassword;
   final String? connToken;
-  final terminalId = 0;
+  final int terminalId;
+  final bool isActive;
+  final bool embedded;
+  final bool manageWakelock;
+  final bool manageVolumeKeys;
+  final VoidCallback? onSessionClosed;
+  final Future<void> Function()? onBackPressed;
+  final VoidCallback? onOpenSessions;
+  final ValueChanged<List<int>>? onPersistentSessions;
 
   @override
   State<TerminalPage> createState() => _TerminalPageState();
@@ -122,17 +145,23 @@ class _TerminalPageState extends State<TerminalPage>
   bool _altPinned = false;
   bool _shiftLocked = false;
   bool _shiftPinned = false;
+  bool _fnLocked = false;
+  bool _fnPinned = false;
+  bool _terminalUserScrolling = false;
+  bool _scrollRestoreScheduled = false;
   final _pinchZoom = TerminalPinchZoomState();
   // Termux-style volume key modifiers (hold Volume Down = Ctrl, Volume Up = Alt).
   bool _volumeCtrlDown = false;
   bool _volumeAltDown = false;
   bool _terminalVolumeKeysEnabled = false;
-  bool _terminalBellEnabled = true;
+  late TerminalBellMode _terminalBellMode;
   late double _terminalFontSize;
+  late TerminalTheme _terminalTheme;
   late List<List<TerminalExtraKeySpec>> _extraKeyRows;
   final _terminalViewKey = GlobalKey<TerminalViewState>();
   final _wakelockKey = UniqueKey();
   final _bellThrottle = TerminalBellThrottle();
+  final _autoScrollLock = TerminalAutoScrollLock();
   // For iOS edge swipe gesture
   double _swipeStartX = 0;
   double _swipeCurrentX = 0;
@@ -193,9 +222,16 @@ class _TerminalPageState extends State<TerminalPage>
     // Register this terminal model with FFI for event routing
     _ffi.registerTerminalModel(widget.terminalId, _terminalModel);
 
-    // Auto-close connection when shell exits
+    if (widget.onPersistentSessions != null) {
+      _terminalModel.onPersistentSessions = widget.onPersistentSessions;
+    }
+
+    // Auto-close the session/connection when the shell exits.
     _terminalModel.onClosed = () {
-      if (mounted) {
+      if (!mounted) return;
+      if (widget.onSessionClosed != null) {
+        widget.onSessionClosed!();
+      } else {
         closeConnection(id: widget.id);
       }
     };
@@ -204,8 +240,9 @@ class _TerminalPageState extends State<TerminalPage>
     // terminal extra keys bar is unnecessary and disabled.
     _showTerminalExtraKeys = !isWebDesktop &&
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
-    _terminalBellEnabled =
-        mainGetLocalBoolOptionSync(kOptionEnableTerminalBell);
+    _terminalBellMode = parseTerminalBellMode(
+      bind.mainGetLocalOption(key: kOptionEnableTerminalBell),
+    );
     _extraKeyRows = defaultTerminalExtraKeyRows();
     final extraKeysOption =
         bind.mainGetLocalOption(key: kOptionTerminalExtraKeys);
@@ -222,15 +259,19 @@ class _TerminalPageState extends State<TerminalPage>
           bind.mainGetLocalOption(key: kOptionTerminalFontSize),
         ) ??
         (isWeb ? 14.0 : defaultTerminalFontSize);
+    _terminalTheme = readTerminalTheme();
     _terminalModel.onBell = _handleTerminalBell;
-    WakelockManager.enable(_wakelockKey);
-    if (isAndroid) {
+    _terminalModel.terminal.addListener(_handleTerminalActivityForScrollLock);
+    if (widget.manageWakelock) {
+      WakelockManager.enable(_wakelockKey);
+    }
+    if (isAndroid && widget.manageVolumeKeys) {
       unawaited(gFFI.invokeMethod(
         'set_terminal_volume_keys',
         _terminalVolumeKeysEnabled,
       ));
     }
-    if (_terminalVolumeKeysEnabled) {
+    if (_terminalVolumeKeysEnabled && widget.isActive) {
       TerminalVolumeKeyEvents.setHandler(_handleTerminalVolumeKeyEvent);
     }
     _terminalModel.isCtrlLocked =
@@ -400,15 +441,140 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   void _handleTerminalBell() {
-    if (!mounted || !_terminalBellEnabled) return;
+    if (!mounted || _terminalBellMode == TerminalBellMode.ignore) return;
     if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
     }
     if (!_bellThrottle.shouldRing()) return;
     unawaited(playTerminalBell(
-      enabled: true,
+      mode: _terminalBellMode,
       vibrate: HapticFeedback.vibrate,
     ));
+  }
+
+  ScrollPosition? _terminalScrollPosition() {
+    final root = _terminalViewKey.currentContext;
+    if (root == null) return null;
+    ScrollPosition? result;
+    void visit(Element element) {
+      if (result != null) return;
+      if (element is StatefulElement && element.state is ScrollableState) {
+        final state = element.state as ScrollableState;
+        try {
+          final position = state.position;
+          if (position.hasContentDimensions &&
+              position.maxScrollExtent.isFinite) {
+            result = position;
+            return;
+          }
+        } catch (_) {
+          // The Scrollable may not have attached its position yet.
+        }
+      }
+      element.visitChildren(visit);
+    }
+
+    root.visitChildElements(visit);
+    return result;
+  }
+
+  void _handleTerminalActivityForScrollLock() {
+    if (!_autoScrollLock.locked) return;
+    _scheduleLockedScrollRestore();
+  }
+
+  void _scheduleLockedScrollRestore() {
+    if (_scrollRestoreScheduled) return;
+    _scrollRestoreScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollRestoreScheduled = false;
+      if (!mounted || !_autoScrollLock.locked) return;
+      final position = _terminalScrollPosition();
+      if (position == null || !position.hasViewportDimension) return;
+      final target = _autoScrollLock.offsetToRestore(position.maxScrollExtent);
+      if (target == null) return;
+      if ((position.pixels - target).abs() > 0.5) {
+        position.jumpTo(target);
+      }
+    });
+  }
+
+  void _scrollTerminalToBottom() {
+    final position = _terminalScrollPosition();
+    if (position != null && position.hasContentDimensions) {
+      position.jumpTo(position.maxScrollExtent);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final delayed = _terminalScrollPosition();
+      if (delayed != null && delayed.hasContentDimensions) {
+        delayed.jumpTo(delayed.maxScrollExtent);
+      }
+    });
+  }
+
+  void _toggleTerminalAutoScrollLock() {
+    final position = _terminalScrollPosition();
+    final locked = _autoScrollLock.toggle(position?.pixels);
+    _terminalUserScrolling = false;
+    if (!locked) {
+      _scrollTerminalToBottom();
+    }
+  }
+
+  bool _handleTerminalScrollNotification(ScrollNotification notification) {
+    if (!_autoScrollLock.locked) return false;
+    if (notification is ScrollStartNotification) {
+      if (notification.dragDetails != null) _terminalUserScrolling = true;
+    } else if (notification is ScrollUpdateNotification) {
+      final metrics = notification.metrics;
+      if (notification.dragDetails != null || _terminalUserScrolling) {
+        _autoScrollLock.updateOffset(metrics.pixels);
+      } else {
+        final saved = _autoScrollLock.savedOffset;
+        if (saved != null && metrics.pixels < saved) {
+          _autoScrollLock.updateOffset(metrics.pixels);
+        } else {
+          final target =
+              _autoScrollLock.offsetToRestore(metrics.maxScrollExtent);
+          if (target != null && (metrics.pixels - target).abs() > 0.5) {
+            _scheduleLockedScrollRestore();
+          }
+        }
+      }
+    } else if (notification is ScrollEndNotification) {
+      _terminalUserScrolling = false;
+    }
+    return false;
+  }
+
+  void _toggleTerminalSoftKeyboard() {
+    final visible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final action = terminalSoftKeyboardAction(visible: visible);
+    final viewState = _terminalViewKey.currentState;
+    if (action == TerminalSoftKeyboardAction.hide) {
+      viewState?.closeKeyboard();
+      unawaited(SystemChannels.textInput.invokeMethod<void>(
+        'TextInput.hide',
+      ));
+      return;
+    }
+    if (viewState != null) {
+      viewState.requestKeyboard();
+    } else {
+      unawaited(SystemChannels.textInput.invokeMethod<void>(
+        'TextInput.show',
+      ));
+    }
+  }
+
+  Future<void> _openTerminalUrl(Uri uri) async {
+    if (!isAllowedOpenUrl(uri)) return;
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (launched && mounted) {
+      _terminalModel.terminalController.clearSelection();
+    }
   }
 
   Future<void> _copySelectionText(String text) async {
@@ -452,14 +618,32 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   @override
+  void didUpdateWidget(TerminalPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive && _terminalVolumeKeysEnabled) {
+      if (widget.isActive) {
+        TerminalVolumeKeyEvents.setHandler(_handleTerminalVolumeKeyEvent);
+      } else {
+        TerminalVolumeKeyEvents.clearHandler(_handleTerminalVolumeKeyEvent);
+      }
+    }
+  }
+
+  @override
   void dispose() {
     if (_terminalVolumeKeysEnabled) {
-      TerminalVolumeKeyEvents.setHandler(null);
-      unawaited(gFFI.invokeMethod('set_terminal_volume_keys', false));
+      TerminalVolumeKeyEvents.clearHandler(_handleTerminalVolumeKeyEvent);
+      if (widget.manageVolumeKeys) {
+        unawaited(gFFI.invokeMethod('set_terminal_volume_keys', false));
+      }
     }
-    WakelockManager.disable(_wakelockKey);
+    if (widget.manageWakelock) {
+      WakelockManager.disable(_wakelockKey);
+    }
     _bellThrottle.reset();
     _pinchZoom.reset();
+    _terminalModel.terminal
+        .removeListener(_handleTerminalActivityForScrollLock);
     // Unregister terminal model from FFI
     _ffi.unregisterTerminalModel(widget.terminalId);
     _terminalModel.dispose();
@@ -473,12 +657,12 @@ class _TerminalPageState extends State<TerminalPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (_terminalVolumeKeysEnabled) {
+      if (_terminalVolumeKeysEnabled && widget.manageVolumeKeys) {
         unawaited(gFFI.invokeMethod('set_terminal_volume_keys', true));
       }
       return;
     }
-    if (_terminalVolumeKeysEnabled) {
+    if (_terminalVolumeKeysEnabled && widget.manageVolumeKeys) {
       unawaited(gFFI.invokeMethod('set_terminal_volume_keys', false));
     }
     if (!_volumeCtrlDown && !_volumeAltDown) return;
@@ -562,6 +746,10 @@ class _TerminalPageState extends State<TerminalPage>
         unawaited(_pasteClipboardText());
         return KeyEventResult.handled;
       }
+      if (action == TerminalHardwareAction.toggleKeyboard) {
+        _toggleTerminalSoftKeyboard();
+        return KeyEventResult.handled;
+      }
     }
     final shouldPaste = shouldHandleTerminalPasteShortcut(
       platform: defaultTargetPlatform,
@@ -585,6 +773,20 @@ class _TerminalPageState extends State<TerminalPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (widget.embedded) {
+      if (!widget.isActive) return buildBody();
+      return WillPopScope(
+        onWillPop: () async {
+          if (_terminalModel.terminalController.selection != null) {
+            _terminalModel.terminalController.clearSelection();
+            return false;
+          }
+          await widget.onBackPressed?.call();
+          return false;
+        },
+        child: buildBody(),
+      );
+    }
     return WillPopScope(
       onWillPop: () async {
         if (_terminalModel.terminalController.selection != null) {
@@ -612,39 +814,43 @@ class _TerminalPageState extends State<TerminalPage>
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final heightPx = constraints.maxHeight;
-                  final terminalView = _buildTerminalViewForPlatform(
-                    reportMouseInput: isWebDesktop || isAndroid,
-                    reportTouchInput: isIOS,
-                    terminal: _terminalModel.terminal,
-                    controller: _terminalModel.terminalController,
-                    textStyle: _getTerminalStyle(),
-                    // The following comment is from xterm.dart source code:
-                    // Workaround to detect delete key for platforms and IMEs that do not
-                    // emit a hardware delete event. Preferred on mobile platforms. [false] by
-                    // default.
-                    //
-                    // Android works fine without this workaround.
-                    deleteDetection: isIOS,
-                    shortcuts: platformTerminalShortcuts(),
-                    onKeyEvent: terminalCopyHandler(
-                      _terminalModel.terminal,
-                      _terminalModel.terminalController,
-                      fallback: _handleTerminalKeyEvent,
+                  final terminalView = NotificationListener<ScrollNotification>(
+                    onNotification: _handleTerminalScrollNotification,
+                    child: _buildTerminalViewForPlatform(
+                      reportMouseInput: isWebDesktop || isAndroid,
+                      reportTouchInput: isIOS,
+                      terminal: _terminalModel.terminal,
+                      controller: _terminalModel.terminalController,
+                      textStyle: _getTerminalStyle(),
+                      theme: _terminalTheme,
+                      // The following comment is from xterm.dart source code:
+                      // Workaround to detect delete key for platforms and IMEs that do not
+                      // emit a hardware delete event. Preferred on mobile platforms. [false] by
+                      // default.
+                      //
+                      // Android works fine without this workaround.
+                      deleteDetection: isIOS,
+                      shortcuts: platformTerminalShortcuts(),
+                      onKeyEvent: terminalCopyHandler(
+                        _terminalModel.terminal,
+                        _terminalModel.terminalController,
+                        fallback: _handleTerminalKeyEvent,
+                      ),
+                      padding: _calculatePadding(heightPx, sysKeyboardHeight),
+                      onSecondaryTapDown: (details, offset) async {
+                        final selection =
+                            _terminalModel.terminalController.selection;
+                        if (selection != null) {
+                          final text =
+                              _terminalModel.terminal.buffer.getText(selection);
+                          _terminalModel.terminalController.clearSelection();
+                          await Clipboard.setData(ClipboardData(text: text));
+                        } else {
+                          await _pasteClipboardText();
+                        }
+                      },
+                      viewKey: _terminalViewKey,
                     ),
-                    padding: _calculatePadding(heightPx, sysKeyboardHeight),
-                    onSecondaryTapDown: (details, offset) async {
-                      final selection =
-                          _terminalModel.terminalController.selection;
-                      if (selection != null) {
-                        final text =
-                            _terminalModel.terminal.buffer.getText(selection);
-                        _terminalModel.terminalController.clearSelection();
-                        await Clipboard.setData(ClipboardData(text: text));
-                      } else {
-                        await _pasteClipboardText();
-                      }
-                    },
-                    viewKey: _terminalViewKey,
                   );
                   if (!isMobile) return terminalView;
                   return TerminalPinchZoom(
@@ -675,7 +881,18 @@ class _TerminalPageState extends State<TerminalPage>
                 copyTooltip: translate('Copy to clipboard'),
                 pasteTooltip: translate('Paste'),
                 closeTooltip: translate('Close'),
+                openUrlTooltip: translate('Open URL'),
+                onOpenUrl: (uri) => unawaited(_openTerminalUrl(uri)),
                 viewKey: _terminalViewKey,
+              ),
+            ),
+          if (widget.isActive && widget.onOpenSessions != null)
+            Positioned(
+              top: 0,
+              left: 0,
+              child: SafeArea(
+                minimum: const EdgeInsets.only(top: 8, left: 8),
+                child: _buildSessionsButton(),
               ),
             ),
           // iOS-style circular close button in top-right corner
@@ -739,6 +956,35 @@ class _TerminalPageState extends State<TerminalPage>
     }
 
     return scaffold;
+  }
+
+  Widget _buildSessionsButton() {
+    return Semantics(
+      button: true,
+      label: translate('Terminal sessions'),
+      child: Material(
+        color: Colors.black.withOpacity(0.45),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('terminal-sessions-button'),
+          customBorder: const CircleBorder(),
+          onTap: widget.onOpenSessions,
+          child: Tooltip(
+            message: translate('Terminal sessions'),
+            child: const SizedBox(
+              width: 36,
+              height: 36,
+              child: Icon(
+                Icons.layers_outlined,
+                color: Colors.white,
+                size: 20,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildCloseButton() {
@@ -836,6 +1082,7 @@ class _TerminalPageState extends State<TerminalPage>
         'Ctrl' => _buildCtrlKeyButton(label: spec.display),
         'Alt' => _buildAltKeyButton(label: spec.display),
         'Shift' => _buildShiftKeyButton(label: spec.display),
+        'Fn' => _buildFnKeyButton(label: spec.display),
         _ => _buildAltKeyButton(label: spec.display),
       };
     }
@@ -869,6 +1116,8 @@ class _TerminalPageState extends State<TerminalPage>
     var ctrl = false;
     var alt = false;
     var shift = false;
+    var fn = _fnLocked || _fnPinned;
+    var fnConsumed = false;
     final payload = StringBuffer();
     for (final token in spec.tokens) {
       if (token == 'Ctrl') {
@@ -883,31 +1132,45 @@ class _TerminalPageState extends State<TerminalPage>
         shift = true;
         continue;
       }
-      if (token == 'Fn') continue;
+      if (token == 'Fn') {
+        fn = true;
+        continue;
+      }
       if (_isExtraKeyAction(token)) {
         _sendKeyToTerminal(token);
         ctrl = false;
         alt = false;
         shift = false;
+        fn = _fnLocked || _fnPinned;
         continue;
       }
-      var data = terminalKeyData(token);
-      if (shift) data = shiftTerminalKeyData(data);
-      if (ctrl || alt) {
-        data = applyTerminalInputModifiers(
-          data,
-          ctrlLocked: ctrl,
-          altLocked: alt,
-        );
+      final fnMapped = fn ? mapTerminalFnKey(token) : null;
+      final String data;
+      if (fnMapped != null) {
+        data = terminalKeyData(fnMapped);
+        if (_fnLocked) fnConsumed = true;
+      } else {
+        var mappedData = terminalKeyData(token);
+        if (shift) mappedData = shiftTerminalKeyData(mappedData);
+        if (ctrl || alt) {
+          mappedData = applyTerminalInputModifiers(
+            mappedData,
+            ctrlLocked: ctrl,
+            altLocked: alt,
+          );
+        }
+        data = mappedData;
       }
       payload.write(data);
       ctrl = false;
       alt = false;
       shift = false;
+      fn = _fnLocked || _fnPinned;
     }
     if (payload.isNotEmpty) {
       unawaited(_terminalModel.sendRawInput(payload.toString()));
     }
+    if (fnConsumed) _clearFnOneShot();
   }
 
   bool _isExtraKeyAction(String key) =>
@@ -936,6 +1199,35 @@ class _TerminalPageState extends State<TerminalPage>
         _shiftLocked = false;
       }),
     );
+  }
+
+  Widget _buildFnKeyButton({String label = 'Fn'}) {
+    return _buildModifierToggleButton(
+      text: label,
+      semanticsLabel: 'Fn',
+      isLocked: _fnLocked || _fnPinned,
+      onPressed: () => setState(() {
+        if (_fnPinned) {
+          _fnPinned = false;
+          _fnLocked = false;
+        } else {
+          _fnLocked = !_fnLocked;
+        }
+      }),
+      onLongPress: () => setState(() {
+        _fnPinned = !_fnPinned;
+        _fnLocked = false;
+      }),
+    );
+  }
+
+  void _clearFnOneShot() {
+    if (!_fnLocked) return;
+    if (mounted) {
+      setState(() => _fnLocked = false);
+    } else {
+      _fnLocked = false;
+    }
   }
 
   // Ctrl toggle button with highlighted locked state
@@ -1033,8 +1325,25 @@ class _TerminalPageState extends State<TerminalPage>
       unawaited(_pasteClipboardText());
       return;
     }
-    if (key == 'Shift' || key == 'Fn' || key == 'Keyboard' || key == 'Scroll') {
+    if (key == 'Keyboard') {
+      _toggleTerminalSoftKeyboard();
       return;
+    }
+    if (key == 'Scroll') {
+      _toggleTerminalAutoScrollLock();
+      return;
+    }
+    if (key == 'Shift' || key == 'Fn') {
+      return;
+    }
+    if (_fnLocked || _fnPinned) {
+      final fnMapped = mapTerminalFnKey(key);
+      if (fnMapped != null) {
+        final data = terminalKeyData(fnMapped);
+        _clearFnOneShot();
+        unawaited(_terminalModel.sendRawInput(data));
+        return;
+      }
     }
 
     _terminalModel.sendVirtualKey(terminalKeyData(key));

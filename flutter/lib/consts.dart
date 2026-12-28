@@ -212,6 +212,7 @@ const String kOptionEnableTerminalVolumeKeys = "enable-terminal-volume-keys";
 const String kOptionEnableTerminalBell = "enable-terminal-bell";
 const String kOptionTerminalFontSize = "terminal-font-size";
 const String kOptionTerminalExtraKeys = "terminal-extra-keys";
+const String kOptionTerminalTheme = "terminal-theme";
 
 // network options
 const String kOptionAllowWebSocket = "allow-websocket";

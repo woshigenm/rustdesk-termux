@@ -126,6 +126,11 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onTapDown(TapDownDetails details) {
+    if (widget.terminalController.selection != null) {
+      // A single tap only dismisses the selection; don't report the press or
+      // move focus/keyboard until the tap completes.
+      return;
+    }
     // onTapDown is special, as it will always call the supplied callback.
     // The TerminalView depends on it to bring the terminal into focus.
     _tapDown(
@@ -137,7 +142,15 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   }
 
   void onSingleTapUp(TapUpDetails details) {
-    _tapUp(widget.onSingleTapUp, details, TerminalMouseButton.left);
+    if (widget.terminalController.selection != null) {
+      widget.terminalController.clearSelection();
+      return;
+    }
+    _tapUp(
+      widget.onSingleTapUp ?? widget.onTapUp,
+      details,
+      TerminalMouseButton.left,
+    );
   }
 
   void onSecondaryTapDown(TapDownDetails details) {

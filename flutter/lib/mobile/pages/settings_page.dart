@@ -23,6 +23,8 @@ import '../widgets/dialog.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
 import 'scan_page.dart';
+import 'terminal_extra_keys_page.dart';
+import '../terminal_theme_presets.dart';
 
 class SettingsPage extends StatefulWidget implements PageShape {
   @override
@@ -685,6 +687,9 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         },
       ),
     );
+    enhancementsTiles.add(const TerminalExtraKeysSettingsTile());
+    enhancementsTiles.add(const TerminalThemeSettingsTile());
+    enhancementsTiles.add(const TerminalFontSizeSettingsTile());
 
     if (isAndroid) {
       enhancementsTiles.add(

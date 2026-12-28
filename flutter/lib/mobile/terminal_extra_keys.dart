@@ -98,7 +98,8 @@ class TerminalExtraKeySpec {
   List<String> get tokens => macro ? key.split(' ') : <String>[key];
 
   bool get isSpecial =>
-      !macro && (key == 'Ctrl' || key == 'Alt' || key == 'Shift');
+      !macro &&
+      (key == 'Ctrl' || key == 'Alt' || key == 'Shift' || key == 'Fn');
 
   bool get isRepetitive => !macro && isTerminalRepetitiveKey(key);
 }
@@ -238,6 +239,18 @@ String terminalKeyData(String key) {
     'Ins' => '\x1B[2~',
     'Enter' => '\r',
     'Space' => ' ',
+    'F1' => '\x1BOP',
+    'F2' => '\x1BOQ',
+    'F3' => '\x1BOR',
+    'F4' => '\x1BOS',
+    'F5' => '\x1B[15~',
+    'F6' => '\x1B[17~',
+    'F7' => '\x1B[18~',
+    'F8' => '\x1B[19~',
+    'F9' => '\x1B[20~',
+    'F10' => '\x1B[21~',
+    'F11' => '\x1B[23~',
+    'F12' => '\x1B[24~',
     _ => key,
   };
 }

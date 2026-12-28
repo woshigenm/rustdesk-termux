@@ -6,6 +6,9 @@ import 'package:xterm/xterm.dart';
 // ignore: implementation_imports
 import 'package:xterm/src/ui/render.dart';
 
+const double _handleTipYFraction = 0.1;
+const double _handleTipXFraction = 0.125;
+
 /// Termux-style draggable text selection handles for the terminal view.
 ///
 /// The overlay is placed above the terminal view; only the two handle widgets
@@ -33,6 +36,7 @@ class TerminalSelectionHandles extends StatefulWidget {
 
 class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
   static const _autoScrollInterval = Duration(milliseconds: 50);
+  static const double _minTouchSize = 40;
 
   final _rootKey = GlobalKey();
   ScrollController? _scrollController;
@@ -42,6 +46,7 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
   Offset? _lastDragGlobal;
   int _autoScrollDirection = 0;
   Timer? _autoScrollTimer;
+  bool _layoutRetryPending = false;
 
   @override
   void initState() {
@@ -77,16 +82,33 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (widget.controller.selection == null && _draggingStart != null) {
+      _clearDrag();
+    }
+    setState(() {});
   }
 
   void _syncScrollController() {
     if (!mounted) return;
     final controller = widget.viewKey.currentState?.widget.scrollController;
-    if (identical(controller, _scrollController)) return;
+    if (identical(controller, _scrollController)) {
+      setState(() {});
+      return;
+    }
     _scrollController?.removeListener(_onChanged);
     _scrollController = controller;
     _scrollController?.addListener(_onChanged);
+    setState(() {});
+  }
+
+  void _scheduleLayoutRetry() {
+    if (_layoutRetryPending) return;
+    _layoutRetryPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _layoutRetryPending = false;
+      if (mounted) setState(() {});
+    });
   }
 
   RenderTerminal? _renderTerminal() {
@@ -127,6 +149,7 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
           final renderTerminal = _renderTerminal();
           final rootBox = _rootBox();
           if (renderTerminal == null || rootBox == null) {
+            _scheduleLayoutRetry();
             return const SizedBox.shrink();
           }
           final range = selection.normalized;
@@ -136,9 +159,15 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
             clipBehavior: Clip.none,
             children: [
               _buildHandle(
-                  isStart: true, anchor: begin, bounds: constraints.biggest),
+                isStart: true,
+                anchor: begin,
+                bounds: constraints.biggest,
+              ),
               _buildHandle(
-                  isStart: false, anchor: end, bounds: constraints.biggest),
+                isStart: false,
+                anchor: end,
+                bounds: constraints.biggest,
+              ),
             ],
           );
         },
@@ -151,17 +180,27 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
     required Offset anchor,
     required Size bounds,
   }) {
-    final size = widget.handleSize;
+    final size = math.max(widget.handleSize, _minTouchSize);
+    final direction = isStart ? 1.0 : -1.0;
+    final tip = Offset(
+      size / 2 + direction * size * _handleTipXFraction,
+      size * _handleTipYFraction,
+    );
     final maxLeft = math.max(0.0, bounds.width - size);
     final maxTop = math.max(0.0, bounds.height - size);
-    final left = (anchor.dx - size / 2).clamp(0.0, maxLeft).toDouble();
-    final top = (anchor.dy - 6).clamp(0.0, maxTop).toDouble();
+    final left = (anchor.dx - tip.dx).clamp(0.0, maxLeft).toDouble();
+    final top = (anchor.dy - tip.dy).clamp(0.0, maxTop).toDouble();
     return Positioned(
       left: left,
       top: top,
       width: size,
       height: size,
       child: GestureDetector(
+        key: ValueKey(
+          isStart
+              ? 'terminal-selection-handle-start'
+              : 'terminal-selection-handle-end',
+        ),
         behavior: HitTestBehavior.opaque,
         onPanStart: (details) => _startDrag(isStart, details.globalPosition),
         onPanUpdate: (details) => _updateDrag(details.globalPosition),
@@ -207,12 +246,14 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
     final renderTerminal = _renderTerminal();
     if (renderTerminal == null) return;
 
-    final anchorGlobal = globalPosition - grabOffset;
-    final local = renderTerminal.globalToLocal(anchorGlobal);
+    final pointerLocal = renderTerminal.globalToLocal(globalPosition);
     final renderHeight = renderTerminal.size.height;
-    final direction = local.dy < 0 ? -1 : (local.dy >= renderHeight ? 1 : 0);
+    final direction =
+        pointerLocal.dy <= 0 ? -1 : (pointerLocal.dy >= renderHeight ? 1 : 0);
     _setAutoScroll(direction);
 
+    final anchorGlobal = globalPosition - grabOffset;
+    final local = renderTerminal.globalToLocal(anchorGlobal);
     final cellWidth = renderTerminal.cellSize.width;
     final cellHeight = renderTerminal.lineHeight;
     // Start handles are anchored to the left edge of the first cell, while end
@@ -260,12 +301,16 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
     );
   }
 
-  void _endDrag() {
+  void _clearDrag() {
     _stopAutoScroll();
     _draggingStart = null;
     _dragFixedCell = null;
     _dragGrabOffset = null;
     _lastDragGlobal = null;
+  }
+
+  void _endDrag() {
+    _clearDrag();
     if (mounted) setState(() {});
   }
 
@@ -317,23 +362,38 @@ class _SelectionHandlePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final cx = size.width / 2;
-    final circleY = size.height - 13;
-    final stemStart = 6.0;
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(cx, stemStart), Offset(cx, circleY), stroke);
-    canvas.drawCircle(Offset(cx, circleY), 7, Paint()..color = color);
-    canvas.drawCircle(
-      Offset(cx, circleY),
-      7,
+    final direction = isStart ? 1.0 : -1.0;
+    final tip = Offset(
+      size.width / 2 + direction * size.width * _handleTipXFraction,
+      size.height * _handleTipYFraction,
+    );
+    final radius = size.shortestSide * 0.23;
+    final center = Offset(
+      size.width / 2 - direction * size.width * 0.06,
+      size.height * 0.65,
+    );
+    final bulb = Path()
+      ..addOval(Rect.fromCircle(center: center, radius: radius));
+    final tail = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(
+        center.dx - radius * 0.75,
+        center.dy - radius * 0.66,
+      )
+      ..lineTo(
+        center.dx + radius * 0.75,
+        center.dy - radius * 0.66,
+      )
+      ..close();
+    final shape = Path.combine(PathOperation.union, bulb, tail);
+    canvas.drawPath(shape, Paint()..color = color);
+    canvas.drawPath(
+      shape,
       Paint()
         ..color = Colors.white
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5,
+        ..strokeWidth = 1.5
+        ..strokeJoin = StrokeJoin.round,
     );
   }
 

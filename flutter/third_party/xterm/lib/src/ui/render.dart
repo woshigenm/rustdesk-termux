@@ -269,12 +269,20 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     if (_isWordSeparatorCell(fromOffset)) {
       // A long press on whitespace or a separator still has to select that
       // cell, matching Termux's single-cell initial selection.
-      selectCharacters(from, to ?? from);
+      if (to == null) {
+        selectCharacters(from, from);
+      } else {
+        _selectCellsInclusive(fromOffset, getCellOffset(to));
+      }
       return;
     }
     final fromBoundary = _terminal.buffer.getWordBoundary(fromOffset);
     if (fromBoundary == null) {
-      selectCharacters(from, to ?? from);
+      if (to == null) {
+        selectCharacters(from, from);
+      } else {
+        _selectCellsInclusive(fromOffset, getCellOffset(to));
+      }
       return;
     }
     if (to == null) {
@@ -308,16 +316,16 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
   void selectWordTo(Offset from, Offset to) {
     final buffer = _terminal.buffer;
     final fromOffset = getCellOffset(from);
+    final toOffset = getCellOffset(to);
     if (_isWordSeparatorCell(fromOffset)) {
-      selectCharacters(from, to);
+      _selectCellsInclusive(fromOffset, toOffset);
       return;
     }
     final fromBoundary = buffer.getWordBoundary(fromOffset);
     if (fromBoundary == null) {
-      selectCharacters(from, to);
+      _selectCellsInclusive(fromOffset, toOffset);
       return;
     }
-    final toOffset = getCellOffset(to);
     final width = max(1, _terminal.viewWidth);
     final fromLinear = fromBoundary.begin.y * width + fromBoundary.begin.x;
     final endLinear = fromBoundary.end.y * width + fromBoundary.end.x;
@@ -343,6 +351,21 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
         mode: SelectionMode.line,
       );
     }
+  }
+
+  /// Selects every cell between [from] and [to], including both endpoints.
+  void _selectCellsInclusive(CellOffset from, CellOffset to) {
+    final buffer = _terminal.buffer;
+    final width = max(1, _terminal.viewWidth);
+    final fromLinear = from.y * width + from.x;
+    final toLinear = to.y * width + to.x;
+    final begin = fromLinear <= toLinear ? from : to;
+    final last = fromLinear <= toLinear ? to : from;
+    _controller.setSelection(
+      buffer.createAnchorFromOffset(begin),
+      buffer.createAnchorFromOffset(CellOffset(last.x + 1, last.y)),
+      mode: SelectionMode.line,
+    );
   }
 
   /// Selects characters in the terminal that starts from [from] to [to]. At

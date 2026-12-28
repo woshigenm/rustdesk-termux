@@ -97,6 +97,10 @@ class TerminalModel with ChangeNotifier {
   /// The listener (typically TerminalPage) can use this to auto-close the tab/page.
   VoidCallback? onClosed;
 
+  /// Called when the remote service reports persistent terminal sessions
+  /// available for this peer on (re)connect.
+  ValueChanged<List<int>>? onPersistentSessions;
+
   ValueChanged<String>? onClipboardWriteBlocked;
   ValueChanged<String>? onClipboardWriteSucceeded;
 
@@ -325,7 +329,7 @@ class TerminalModel with ChangeNotifier {
         // Continue with cleanup even if close fails
       }
       _terminalOpened = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -467,11 +471,18 @@ class TerminalModel with ChangeNotifier {
         notifyListeners();
       });
 
-      final persistentSessions =
+      final reportedPersistentSessions =
           (evt['persistent_sessions'] as List<dynamic>? ?? [])
               .whereType<int>()
-              .where((id) => !parent.terminalModels.containsKey(id))
               .toList();
+      if (reportedPersistentSessions.isNotEmpty) {
+        onPersistentSessions?.call(
+          List<int>.unmodifiable(reportedPersistentSessions),
+        );
+      }
+      final persistentSessions = reportedPersistentSessions
+          .where((id) => !parent.terminalModels.containsKey(id))
+          .toList();
       if (kWindowId != null && persistentSessions.isNotEmpty) {
         DesktopMultiWindow.invokeMethod(
             kWindowId!,
@@ -656,6 +667,7 @@ class TerminalModel with ChangeNotifier {
     clearShiftLock = null;
     onResizeExternal = null;
     onClosed = null;
+    onPersistentSessions = null;
     onClipboardWriteBlocked = null;
     onClipboardWriteSucceeded = null;
     // Clear buffers to free memory
