@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -155,6 +157,8 @@ class TerminalViewState extends State<TerminalView> {
 
   final _scrollableKey = GlobalKey<ScrollableState>();
 
+  Timer? _keyboardRequestTimer;
+
   final _viewportKey = GlobalKey();
 
   String? _composingText;
@@ -203,6 +207,7 @@ class TerminalViewState extends State<TerminalView> {
 
   @override
   void dispose() {
+    _keyboardRequestTimer?.cancel();
     if (widget.focusNode == null) {
       _focusNode.dispose();
     }
@@ -300,6 +305,7 @@ class TerminalViewState extends State<TerminalView> {
       terminalView: this,
       terminalController: _controller,
       onTapUp: _onTapUp,
+      onSingleTapUp: _onSingleTapUp,
       onTapDown: _onTapDown,
       onSecondaryTapDown:
           widget.onSecondaryTapDown != null ? _onSecondaryTapDown : null,
@@ -346,14 +352,22 @@ class TerminalViewState extends State<TerminalView> {
   }
 
   void _onTapDown(_) {
-    if (_controller.selection != null) {
-      return;
-    }
-    if (!widget.hardwareKeyboardOnly) {
-      _customTextEditKey.currentState?.requestKeyboard();
-    } else {
-      _focusNode.requestFocus();
-    }
+    // Do not request the keyboard on touch-down: long presses and drags also
+    // emit tap-down. The keyboard is requested on a confirmed single tap.
+  }
+
+  void _onSingleTapUp(TapUpDetails details) {
+    _onTapUp(details);
+    _keyboardRequestTimer?.cancel();
+    _keyboardRequestTimer = Timer(const Duration(milliseconds: 220), () {
+      _keyboardRequestTimer = null;
+      if (!mounted || _controller.selection != null) return;
+      if (!widget.hardwareKeyboardOnly) {
+        _customTextEditKey.currentState?.requestKeyboard();
+      } else {
+        _focusNode.requestFocus();
+      }
+    });
   }
 
   void _onSecondaryTapDown(TapDownDetails details) {

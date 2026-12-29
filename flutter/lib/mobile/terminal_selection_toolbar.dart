@@ -175,6 +175,12 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
               final left = (anchorX - barWidth / 2)
                   .clamp(_edgePadding, maxLeft)
                   .toDouble();
+              final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+              final visibleHeight = math.max(0.0, size.height - keyboardInset);
+              final maxToolbarTop = math.max(
+                _edgePadding,
+                visibleHeight - _barHeight - _edgePadding,
+              );
               var top = _edgePadding;
               if (selectionTop != null && selectionBottom != null) {
                 final above = selectionTop - _barHeight - _edgePadding;
@@ -183,11 +189,7 @@ class _TerminalSelectionToolbarState extends State<TerminalSelectionToolbar> {
                 } else {
                   top = selectionBottom + _edgePadding + _belowHandleClearance;
                 }
-                final maxTop = math.max(
-                  _edgePadding,
-                  size.height - _barHeight - _edgePadding,
-                );
-                top = top.clamp(_edgePadding, maxTop).toDouble();
+                top = top.clamp(_edgePadding, maxToolbarTop).toDouble();
               }
 
               final colorScheme = Theme.of(context).colorScheme;

@@ -158,18 +158,24 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
           final range = selection.normalized;
           final begin = _cellBottomAnchor(renderTerminal, rootBox, range.begin);
           final end = _cellBottomAnchor(renderTerminal, rootBox, range.end);
+          final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+          final bounds = constraints.biggest;
+          final visibleBottom =
+              math.max(0.0, bounds.height - keyboardInset - 4.0);
           return Stack(
             clipBehavior: Clip.none,
             children: [
               _buildHandle(
                 isStart: true,
                 anchor: begin,
-                bounds: constraints.biggest,
+                bounds: bounds,
+                visibleBottom: visibleBottom,
               ),
               _buildHandle(
                 isStart: false,
                 anchor: end,
-                bounds: constraints.biggest,
+                bounds: bounds,
+                visibleBottom: visibleBottom,
               ),
             ],
           );
@@ -182,6 +188,7 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
     required bool isStart,
     required Offset anchor,
     required Size bounds,
+    required double visibleBottom,
   }) {
     final size = math.max(widget.handleSize, _minTouchSize);
     final direction = isStart ? 1.0 : -1.0;
@@ -190,7 +197,8 @@ class _TerminalSelectionHandlesState extends State<TerminalSelectionHandles> {
       size * _handleTipYFraction,
     );
     final maxLeft = math.max(0.0, bounds.width - size);
-    final maxTop = math.max(0.0, bounds.height - size);
+    final limitBottom = math.min(bounds.height, visibleBottom);
+    final maxTop = math.max(0.0, limitBottom - size);
     final left = (anchor.dx - tip.dx).clamp(0.0, maxLeft).toDouble();
     final top = (anchor.dy - tip.dy).clamp(0.0, maxTop).toDouble();
     return Positioned(
